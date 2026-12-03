@@ -1,0 +1,40 @@
+--- a/internal/app/client.go
++++ b/internal/app/client.go
+@@ -116,7 +116,7 @@
+ 		defer stopAPI()
+ 	}
+ 
+-	l, err := net.Listen("tcp", fmt.Sprintf(":%d", primary.Config.LocalPort))
++	l, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", primary.Config.LocalPort))
+ 	if err != nil {
+ 		logx.Fatalf("Client", "%v", err)
+ 	}
+@@ -160,12 +160,9 @@
+ 
+ 	pConn := &peekConn{Conn: conn, peeked: buf}
+ 
+-	switch buf[0] {
+-	case 0x05:
++	if buf[0] == 0x05 {
+ 		c.handleSocks5(pConn)
+-	case 0x04:
+-		c.handleSocks4(pConn)
+-	default:
+-		c.handleHTTP(pConn)
++	} else {
++		conn.Close()
+ 	}
+ }
+--- a/internal/app/client_socks5.go
++++ b/internal/app/client_socks5.go
+@@ -49,7 +49,9 @@
+ 	if _, err := io.ReadFull(conn, buf[:nMethods]); err != nil {
+ 		return
+ 	}
+-	_, _ = conn.Write([]byte{0x05, 0x00}) // no auth
++	if !authenticateVetroffSOCKS(conn, buf[:nMethods]) {
++		return
++	}
+ 
+ 	header := make([]byte, 3)
+ 	if _, err := io.ReadFull(conn, header); err != nil {

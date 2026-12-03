@@ -18,10 +18,13 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -71,6 +74,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        launching = false;
         IntentFilter filter = new IntentFilter(TunnelService.STATE_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(tunnelEvents, filter, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(tunnelEvents, filter);
@@ -111,8 +115,8 @@ public final class MainActivity extends Activity {
         connection.addView(label(message, 25, TEXT, true));
         gap(connection, 8);
         if (ready) connection.addView(label("VPN-интерфейс активен. Доступность сервера ещё не проверена.", 15, SECONDARY, false));
-        else if (status == TunnelService.Status.FAILED) connection.addView(label("Проверьте ссылку VetroffProxy и разрешение Android на запуск VPN.", 15, SECONDARY, false));
-        else if (selected == null) connection.addView(label("Добавьте профиль VetroffProxy для подключения.", 15, SECONDARY, false));
+        else if (status == TunnelService.Status.FAILED) connection.addView(label("Проверьте настройки профиля и разрешение Android на запуск VPN.", 15, SECONDARY, false));
+        else if (selected == null) connection.addView(label("Добавьте профиль для подключения.", 15, SECONDARY, false));
         else connection.addView(label(selected.name(), 15, SECONDARY, false));
 
         gap(connection, 16);
@@ -132,7 +136,7 @@ public final class MainActivity extends Activity {
             LinearLayout row = card(body, active ? ACTIVE : SURFACE);
             row.addView(label(profile.name(), 18, TEXT, true));
             gap(row, 4);
-            row.addView(label(active ? "VetroffProxy · Выбран" : "VetroffProxy", 14, SECONDARY, false));
+            row.addView(label(profile.protocol().label + (active ? " · Выбран" : ""), 14, SECONDARY, false));
             row.setEnabled(editable);
             row.setOnClickListener(v -> {
                 profiles.select(profile.id());
@@ -209,17 +213,38 @@ public final class MainActivity extends Activity {
         name.setSingleLine();
         fields.addView(name);
 
+        Protocol[] protocols = Protocol.values();
+        String[] protocolNames = new String[protocols.length];
+        for (int i = 0; i < protocols.length; i++) protocolNames[i] = protocols[i].label;
+        Spinner selector = new Spinner(this);
+        selector.setContentDescription("Протокол");
+        ArrayAdapter<String> options = new ArrayAdapter<>(this,
+            android.R.layout.simple_spinner_item, protocolNames);
+        options.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        selector.setAdapter(options);
+        selector.setSelection(profile == null ? 0 : profile.protocol().ordinal());
+        fields.addView(selector);
+
         EditText link = new EditText(this);
-        link.setHint("Ссылка vetroff://");
-        link.setSingleLine();
-        link.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        link.setMaxLines(5);
+        link.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        link.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());
+        selector.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                link.setHint(protocols[position].hint);
+                link.setError(null);
+            }
+
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
         fields.addView(link);
         if (profile != null) {
             name.setText(profile.name());
             link.setText(profile.link());
         }
 
-        Button paste = button("Вставить ссылку", false);
+        Button paste = button("Вставить из буфера", false);
         paste.setOnClickListener(v -> {
             ClipboardManager clipboard = getSystemService(ClipboardManager.class);
             ClipDescription description = clipboard.getPrimaryClipDescription();
@@ -238,12 +263,13 @@ public final class MainActivity extends Activity {
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String address = link.getText().toString().trim();
             String title = name.getText().toString().trim();
-            if (!ProfileStore.accepts(address)) {
-                link.setError("Нужна ссылка формата vetroff://");
+            Protocol protocol = protocols[selector.getSelectedItemPosition()];
+            if (!protocol.accepts(address)) {
+                link.setError(protocol.hint);
                 return;
             }
             try {
-                profiles.save(profile == null ? null : profile.id(), title.isEmpty() ? "VetroffProxy" : title, address);
+                profiles.save(profile == null ? null : profile.id(), title.isEmpty() ? protocol.label : title, protocol, address);
                 dialog.dismiss();
                 render();
             } catch (JSONException e) {

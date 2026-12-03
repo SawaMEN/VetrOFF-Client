@@ -13,7 +13,7 @@ import java.util.List;
 import java.util.UUID;
 
 final class ProfileStore {
-    record Profile(String id, String name, String link) {}
+    record Profile(String id, String name, Protocol protocol, String link) {}
 
     private final SharedPreferences preferences;
 
@@ -27,7 +27,8 @@ final class ProfileStore {
             List<Profile> profiles = new ArrayList<>();
             for (int i = 0; i < saved.length(); i++) {
                 JSONObject item = saved.getJSONObject(i);
-                profiles.add(new Profile(item.getString("id"), item.getString("name"), item.getString("link")));
+                profiles.add(new Profile(item.getString("id"), item.getString("name"),
+                    Protocol.stored(item.optString("protocol", "VETROFF")), item.getString("link")));
             }
             return profiles;
         } catch (JSONException e) {
@@ -50,10 +51,10 @@ final class ProfileStore {
         preferences.edit().putString("selected", id).apply();
     }
 
-    void save(String id, String name, String link) throws JSONException {
+    void save(String id, String name, Protocol protocol, String link) throws JSONException {
         List<Profile> profiles = list();
         if (id == null) id = UUID.randomUUID().toString();
-        Profile updated = new Profile(id, name, link);
+        Profile updated = new Profile(id, name, protocol, link);
         boolean replaced = false;
         for (int i = 0; i < profiles.size(); i++) {
             if (profiles.get(i).id().equals(id)) {
@@ -77,14 +78,9 @@ final class ProfileStore {
     private void write(List<Profile> profiles, String selected) throws JSONException {
         JSONArray saved = new JSONArray();
         for (Profile profile : profiles) {
-            saved.put(new JSONObject().put("id", profile.id()).put("name", profile.name()).put("link", profile.link()));
+            saved.put(new JSONObject().put("id", profile.id()).put("name", profile.name())
+                .put("protocol", profile.protocol().name()).put("link", profile.link()));
         }
         preferences.edit().putString("items", saved.toString()).putString("selected", selected).apply();
-    }
-
-    static boolean accepts(String link) {
-        String scheme = "vetroff://";
-        return link.startsWith(scheme) && link.length() > scheme.length()
-            && link.length() <= 65536 && link.codePoints().noneMatch(Character::isWhitespace);
     }
 }

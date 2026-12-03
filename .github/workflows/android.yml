@@ -17,11 +17,18 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.2'
+          cache: false
+      - uses: android-actions/setup-android@v3
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;29.0.14206865"
       - name: Build and verify APK
         run: bash tools/build-android.sh
       - uses: actions/upload-artifact@v4
         with:
           name: VetrOFF-Android-arm64-debug
-          path: build/VetrOFF-Android-arm64-debug.apk
+          path: |
+            build/VetrOFF-Android-arm64-debug.apk
+            build/sudoku-v0.5.2-1-android-source.tar.gz

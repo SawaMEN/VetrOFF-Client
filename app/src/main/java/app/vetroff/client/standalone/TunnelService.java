@@ -38,6 +38,7 @@ public final class TunnelService extends VpnService {
     private final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1);
     private ParcelFileDescriptor tun;
     private Session session;
+    private SocksTunnel socks;
     private volatile boolean closing;
     private ConnectivityManager connectivity;
 
@@ -75,16 +76,23 @@ public final class TunnelService extends VpnService {
 
     private void startTunnel(ProfileStore.Profile profile) {
         try {
-            if (profile == null || !ProfileStore.accepts(profile.link()) || prepare(this) != null) {
+            if (profile == null || !profile.protocol().accepts(profile.link()) || prepare(this) != null) {
                 throw new IllegalStateException("Profile or VPN permission unavailable");
             }
-            tun = new Builder().setSession("VetrOFF").setMtu(MTU).setBlocking(false)
+            Protocol protocol = profile.protocol();
+            Builder builder = new Builder().setSession("VetrOFF").setMtu(MTU).setBlocking(false)
                 .addAddress("198.18.0.1", 30).addAddress("fd00:1822::1", 64)
                 .addRoute("0.0.0.0", 0).addRoute("::", 0)
-                .addDnsServer(DNS4).addDnsServer(DNS6)
-                .addDisallowedApplication(getPackageName()).establish();
+                .addDisallowedApplication(getPackageName());
+            if (protocol == Protocol.NAIVE) builder.addDnsServer(SocksTunnel.NAIVE_DNS);
+            else builder.addDnsServer(DNS4).addDnsServer(DNS6);
+            tun = builder.establish();
             if (tun == null || closing) throw new IllegalStateException("VPN interface unavailable");
-            session = Androidtun.start(profile.link(), tun.getFd(), MTU, DNS4, DNS6, false);
+            if (protocol == Protocol.VETROFF) {
+                session = Androidtun.start(profile.link(), tun.getFd(), MTU, DNS4, DNS6, false);
+            } else {
+                socks = SocksTunnel.start(this, profile, tun.getFd(), MTU, () -> closing);
+            }
             if (!closing) {
                 worker.scheduleWithFixedDelay(this::checkSession, 1, 1, TimeUnit.SECONDS);
                 main.post(() -> {
@@ -99,7 +107,10 @@ public final class TunnelService extends VpnService {
     }
 
     private void checkSession() {
-        if (!closing && session != null && !session.running()) main.post(() -> stopTunnel(Status.FAILED));
+        if (closing) return;
+        if ((session != null && !session.running()) || (socks != null && !socks.running())) {
+            main.post(() -> stopTunnel(Status.FAILED));
+        }
     }
 
     private void networkChanged() {
@@ -131,10 +142,12 @@ public final class TunnelService extends VpnService {
     private void closeTunnel() {
         try {
             if (session != null) session.stop();
+            if (socks != null) socks.close();
         } catch (Exception ignored) {
             // Closing the Android descriptor still tears down the system interface.
         } finally {
             session = null;
+            socks = null;
             if (tun != null) {
                 try { tun.close(); } catch (java.io.IOException ignored) {}
                 tun = null;
