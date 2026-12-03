@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+out="${1:-$root/build/vetroff-core.jar}"
+cache="$root/build/tooling"
+json="$cache/json-20250107.jar"
+json_sha=85d4c1ab192d3117fd02c7fff1ec0fe63ade45cf56def7fe950ef060cf06e99f
+mkdir -p "$cache" "$(dirname "$out")"
+kotlin_home="$(bash "$root/tools/prepare-kotlin.sh" "$cache")"
+if [[ ! -f "$json" ]] || ! echo "$json_sha  $json" | sha256sum --check --status; then
+    download="$(mktemp "$cache/json.XXXXXXXX")"
+    trap 'rm -f "$download"' EXIT
+    curl -fsSL --retry 2 -o "$download" \
+        "https://repo.maven.apache.org/maven2/org/json/json/20250107/json-20250107.jar"
+    echo "$json_sha  $download" | sha256sum --check --status
+    mv "$download" "$json"
+fi
+"$kotlin_home/bin/kotlinc" "$root/core/src/main/kotlin" -no-reflect -jvm-target 17 \
+    -module-name vetroff_core -classpath "$json" -d "$out"

@@ -1,0 +1,199 @@
+package app.vetroff.client.standalone
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.VpnService
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import app.vetroff.client.core.ConnectionStatus
+import app.vetroff.client.core.Profile
+import app.vetroff.client.core.Protocol
+import com.vetroff.androidtun.Androidtun
+import com.vetroff.androidtun.Session
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+
+class TunnelService : VpnService() {
+    private val main = Handler(Looper.getMainLooper())
+    private val worker = ScheduledThreadPoolExecutor(1).apply {
+        setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
+        setContinueExistingPeriodicTasksAfterShutdownPolicy(false)
+    }
+    private var tun: ParcelFileDescriptor? = null
+    private var session: Session? = null
+    private var socks: SocksTunnel? = null
+    @Volatile private var closing = false
+    private lateinit var connectivity: ConnectivityManager
+
+    private val networks = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = networkChanged()
+        override fun onLost(network: Network) = networkChanged()
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, "VPN", NotificationManager.IMPORTANCE_LOW),
+        )
+        connectivity = getSystemService(ConnectivityManager::class.java)
+        connectivity.registerNetworkCallback(
+            NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),
+            networks,
+            main,
+        )
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (closing) return START_NOT_STICKY
+        if (intent == null || intent.action == STOP) {
+            stopTunnel(ConnectionStatus.IDLE)
+            return START_NOT_STICKY
+        }
+        if (status.isActive) return START_NOT_STICKY
+        val id = intent.getStringExtra(PROFILE)
+        val profile = ProfileStore(this).read().entries.firstOrNull { it.id == id }
+        publish(ConnectionStatus.STARTING)
+        startForeground(NOTIFICATION_ID, notification("Запуск туннеля…"))
+        worker.execute { startTunnel(profile) }
+        return START_NOT_STICKY
+    }
+
+    private fun startTunnel(profile: Profile?) {
+        try {
+            check(profile != null && profile.protocol.accepts(profile.link) && prepare(this) == null)
+            val builder = Builder().setSession("VetrOFF").setMtu(MTU).setBlocking(false)
+                .addAddress("198.18.0.1", 30).addAddress("fd00:1822::1", 64)
+                .addRoute("0.0.0.0", 0).addRoute("::", 0).addDisallowedApplication(packageName)
+            for (bypass in ProfileStore(this).bypassPackages()) {
+                try {
+                    builder.addDisallowedApplication(bypass)
+                } catch (_: PackageManager.NameNotFoundException) {
+                    // A stored package can have been uninstalled.
+                }
+            }
+            if (profile.protocol == Protocol.NAIVE) builder.addDnsServer(SocksTunnel.NAIVE_DNS)
+            else builder.addDnsServer(DNS4).addDnsServer(DNS6)
+            val descriptor = checkNotNull(builder.establish())
+            tun = descriptor
+            check(!closing)
+            if (profile.protocol == Protocol.VETROFF) {
+                session = Androidtun.start(profile.link, descriptor.fd, MTU, DNS4, DNS6, false)
+            } else {
+                socks = SocksTunnel.start(this, profile, descriptor.fd, MTU) { closing }
+            }
+            main.post {
+                if (!closing) {
+                    worker.scheduleWithFixedDelay(::checkSession, 1, 1, TimeUnit.SECONDS)
+                    publish(ConnectionStatus.READY)
+                    getSystemService(NotificationManager::class.java)
+                        .notify(NOTIFICATION_ID, notification("VPN-интерфейс запущен"))
+                }
+            }
+        } catch (_: Exception) {
+            main.post { stopTunnel(ConnectionStatus.FAILED) }
+        } catch (_: LinkageError) {
+            main.post { stopTunnel(ConnectionStatus.FAILED) }
+        }
+    }
+
+    private fun checkSession() {
+        if (!closing && (session?.running() == false || socks?.running() == false)) {
+            main.post { stopTunnel(ConnectionStatus.FAILED) }
+        }
+    }
+
+    private fun networkChanged() {
+        if (closing) return
+        worker.execute {
+            try {
+                session?.takeIf { !closing && it.running() }?.notifyNetworkChange()
+            } catch (_: Exception) {
+                main.post { stopTunnel(ConnectionStatus.FAILED) }
+            }
+        }
+    }
+
+    private fun stopTunnel(finalStatus: ConnectionStatus) {
+        if (closing) return
+        closing = true
+        publish(ConnectionStatus.STOPPING)
+        worker.execute {
+            closeTunnel()
+            main.post {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                publish(finalStatus)
+            }
+        }
+        worker.shutdown()
+    }
+
+    private fun closeTunnel() {
+        runCatching { session?.stop() }
+        runCatching { socks?.close() }
+        runCatching { tun?.close() }
+        session = null
+        socks = null
+        tun = null
+    }
+
+    override fun onRevoke() {
+        main.post { stopTunnel(ConnectionStatus.IDLE) }
+    }
+
+    override fun onDestroy() {
+        connectivity.unregisterNetworkCallback(networks)
+        if (!closing) {
+            closing = true
+            worker.execute(::closeTunnel)
+            worker.shutdown()
+            publish(ConnectionStatus.IDLE)
+        }
+        super.onDestroy()
+    }
+
+    private fun publish(value: ConnectionStatus) {
+        status = value
+        TunnelLog.add(when (value) {
+            ConnectionStatus.IDLE -> "Туннель закрыт"
+            ConnectionStatus.STARTING -> "Запуск VPN"
+            ConnectionStatus.READY -> "Локальный TUN запущен"
+            ConnectionStatus.STOPPING -> "Закрытие VPN"
+            ConnectionStatus.FAILED -> "Ошибка запуска или остановка ядра"
+        })
+        sendBroadcast(Intent(STATE_CHANGED).setPackage(packageName))
+    }
+
+    private fun notification(message: String): Notification {
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(this, 1, Intent(this, TunnelService::class.java).setAction(STOP),
+            PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Builder(this, CHANNEL).setContentTitle("VetrOFF").setContentText(message)
+            .setSmallIcon(android.R.drawable.ic_lock_lock).setOngoing(true).setContentIntent(open)
+            .addAction(Notification.Action.Builder(null, "Отключить", stop).build()).build()
+    }
+
+    companion object {
+        const val STATE_CHANGED = "app.vetroff.client.standalone.STATE_CHANGED"
+        const val STOP = "app.vetroff.client.standalone.STOP"
+        const val PROFILE = "profile"
+        @Volatile var status = ConnectionStatus.IDLE
+            private set
+
+        private const val CHANNEL = "tunnel"
+        private const val NOTIFICATION_ID = 1
+        private const val MTU = 1500
+        private const val DNS4 = "9.9.9.9"
+        private const val DNS6 = "2620:fe::fe"
+    }
+}
