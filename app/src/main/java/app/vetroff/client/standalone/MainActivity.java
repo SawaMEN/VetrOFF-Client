@@ -8,6 +8,8 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -30,6 +32,17 @@ import android.widget.Toast;
 
 import org.json.JSONException;
 
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
 public final class MainActivity extends Activity {
     private static final int VPN_PERMISSION = 100;
     private static final int BACKGROUND = Color.rgb(16, 23, 25);
@@ -43,6 +56,8 @@ public final class MainActivity extends Activity {
     private LinearLayout body;
     private String pendingProfile;
     private boolean launching;
+    private boolean loadingSubscription;
+    private final ExecutorService subscriptionWorker = Executors.newSingleThreadExecutor();
     private final BroadcastReceiver tunnelEvents = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             launching = false;
@@ -70,6 +85,17 @@ public final class MainActivity extends Activity {
             return insets;
         });
         setContentView(scroll);
+        if (saved == null) importShared(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        importShared(intent);
+    }
+
+    @Override protected void onDestroy() {
+        subscriptionWorker.shutdownNow();
+        super.onDestroy();
     }
 
     @Override protected void onStart() {
@@ -99,7 +125,7 @@ public final class MainActivity extends Activity {
         TunnelService.Status status = TunnelService.status;
         boolean busy = launching || status == TunnelService.Status.STARTING || status == TunnelService.Status.STOPPING;
         boolean ready = status == TunnelService.Status.READY;
-        boolean editable = !busy && !ready;
+        boolean editable = !busy && !ready && !loadingSubscription;
         ProfileStore.Profile selected = profiles.get(profiles.selection());
 
         LinearLayout connection = card(body, SURFACE);
@@ -121,7 +147,7 @@ public final class MainActivity extends Activity {
 
         gap(connection, 16);
         Button connect = button(ready ? "Отключить" : "Подключить", true);
-        connect.setEnabled(!busy && (ready || selected != null));
+        connect.setEnabled(!busy && !loadingSubscription && (ready || selected != null));
         connect.setOnClickListener(v -> {
             if (ready) startService(new Intent(this, TunnelService.class).setAction(TunnelService.STOP));
             else if (selected != null) requestVpn(selected.id());
@@ -142,11 +168,7 @@ public final class MainActivity extends Activity {
                 profiles.select(profile.id());
                 render();
             });
-            row.setOnLongClickListener(v -> {
-                profileActions(profile);
-                return true;
-            });
-            if (editable) {
+            if (editable && profile.subscription().isEmpty()) {
                 Button edit = button("Изменить", false);
                 edit.setOnClickListener(v -> profileActions(profile));
                 row.addView(edit);
@@ -157,6 +179,163 @@ public final class MainActivity extends Activity {
         add.setEnabled(editable);
         add.setOnClickListener(v -> editProfile(null));
         body.addView(add);
+
+        gap(body, 24);
+        body.addView(label("Подписки", 21, TEXT, true));
+        gap(body, 12);
+        for (ProfileStore.Subscription subscription : profiles.subscriptions()) {
+            LinearLayout row = card(body, SURFACE);
+            row.addView(label(subscription.name(), 18, TEXT, true));
+            Button manage = button("Управление", false);
+            manage.setEnabled(editable);
+            manage.setOnClickListener(v -> subscriptionActions(subscription));
+            row.addView(manage);
+            gap(body, 8);
+        }
+        Button subscribe = button(loadingSubscription ? "Загрузка подписки…" : "Добавить подписку", false);
+        subscribe.setEnabled(editable);
+        subscribe.setOnClickListener(v -> subscriptionDialog(""));
+        body.addView(subscribe);
+
+        gap(body, 12);
+        Button routing = button("Приложения вне VPN", false);
+        routing.setEnabled(editable);
+        routing.setOnClickListener(v -> routingDialog());
+        body.addView(routing);
+        Button journal = button("Журнал подключения", false);
+        journal.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Журнал подключения")
+            .setMessage(TunnelLog.text()).setPositiveButton("Закрыть", null).show());
+        body.addView(journal);
+    }
+
+    private void routingDialog() {
+        Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        PackageManager manager = getPackageManager();
+        Map<String, String> labels = new LinkedHashMap<>();
+        for (ResolveInfo activity : manager.queryIntentActivities(launcher, 0)) {
+            String name = activity.activityInfo.packageName;
+            if (!name.equals(getPackageName())) labels.putIfAbsent(name, activity.loadLabel(manager).toString());
+        }
+        List<Map.Entry<String, String>> apps = new ArrayList<>(labels.entrySet());
+        apps.sort(Comparator.comparing(Map.Entry::getValue, String.CASE_INSENSITIVE_ORDER));
+        String[] choices = new String[apps.size()];
+        boolean[] checked = new boolean[apps.size()];
+        Set<String> excluded = profiles.bypassPackages();
+        for (int i = 0; i < apps.size(); i++) {
+            choices[i] = apps.get(i).getValue();
+            checked[i] = excluded.contains(apps.get(i).getKey());
+        }
+        new AlertDialog.Builder(this).setTitle("Приложения вне VPN")
+            .setMultiChoiceItems(choices, checked, (dialog, index, enabled) -> {
+                String name = apps.get(index).getKey();
+                if (enabled) excluded.add(name);
+                else excluded.remove(name);
+            })
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Сохранить", (dialog, which) -> profiles.setBypassPackages(excluded)).show();
+    }
+
+    private void importShared(Intent intent) {
+        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;
+        String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+        if (text == null || loadingSubscription || TunnelService.status == TunnelService.Status.READY
+            || TunnelService.status == TunnelService.Status.STARTING || TunnelService.status == TunnelService.Status.STOPPING) return;
+        String value = text.trim();
+        if (value.length() <= 65536 && SubscriptionImport.acceptsUrl(value)) {
+            subscriptionDialog(value);
+            return;
+        }
+        List<SubscriptionImport.Entry> entries = SubscriptionImport.parse(value);
+        if (entries.isEmpty()) {
+            toast("Формат профиля не распознан.");
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("Импорт профилей")
+            .setMessage("Профилей к импорту: " + entries.size()).setNegativeButton("Отмена", null)
+            .setPositiveButton("Импортировать", (dialog, which) -> {
+                try {
+                    profiles.importEntries(entries);
+                    render();
+                } catch (JSONException e) {
+                    toast("Не удалось сохранить профили.");
+                }
+            }).show();
+    }
+
+    private void subscriptionDialog(String url) {
+        LinearLayout fields = new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setPadding(dp(20), 0, dp(20), 0);
+        EditText name = new EditText(this);
+        name.setHint("Название");
+        name.setSingleLine();
+        fields.addView(name);
+        EditText address = new EditText(this);
+        address.setHint("HTTPS-ссылка на подписку");
+        address.setSingleLine();
+        address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        address.setText(url);
+        fields.addView(address);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Добавить подписку").setView(fields)
+            .setNegativeButton("Отмена", null).setPositiveButton("Загрузить", null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String source = address.getText().toString().trim();
+            if (source.length() > 65536 || !SubscriptionImport.acceptsUrl(source)) {
+                address.setError("Нужна корректная HTTPS-ссылка.");
+                return;
+            }
+            String title = name.getText().toString().trim();
+            dialog.dismiss();
+            refresh(new ProfileStore.Subscription(UUID.randomUUID().toString(),
+                title.isEmpty() ? "Подписка" : title, source));
+        });
+    }
+
+    private void subscriptionActions(ProfileStore.Subscription subscription) {
+        new AlertDialog.Builder(this).setTitle(subscription.name())
+            .setItems(new String[] { "Обновить", "Удалить" }, (dialog, choice) -> {
+                if (choice == 0) refresh(subscription);
+                else new AlertDialog.Builder(this).setTitle("Удалить подписку и её профили?")
+                    .setMessage(subscription.name()).setNegativeButton("Отмена", null)
+                    .setPositiveButton("Удалить", (confirm, which) -> {
+                        try {
+                            profiles.deleteSubscription(subscription.id());
+                            render();
+                        } catch (JSONException e) {
+                            toast("Не удалось удалить подписку.");
+                        }
+                    }).show();
+            }).show();
+    }
+
+    private void refresh(ProfileStore.Subscription subscription) {
+        if (loadingSubscription) return;
+        loadingSubscription = true;
+        render();
+        subscriptionWorker.execute(() -> {
+            List<SubscriptionImport.Entry> entries = null;
+            try {
+                entries = SubscriptionImport.fetch(subscription.url());
+            } catch (IOException | RuntimeException ignored) {
+                // Preserve the saved subscription and cached profiles on a failed refresh.
+            }
+            List<SubscriptionImport.Entry> result = entries;
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                loadingSubscription = false;
+                try {
+                    if (result == null) toast("Не удалось загрузить совместимые профили.");
+                    else {
+                        profiles.updateSubscription(subscription, result);
+                        toast("Загружено профилей: " + result.size());
+                    }
+                } catch (JSONException e) {
+                    toast("Не удалось сохранить подписку.");
+                }
+                render();
+            });
+        });
     }
 
     private void requestVpn(String id) {

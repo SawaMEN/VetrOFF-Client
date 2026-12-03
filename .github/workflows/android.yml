@@ -21,11 +21,12 @@ jobs:
         with:
           go-version: '1.27.2'
           cache: false
-      - uses: android-actions/setup-android@v3
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;29.0.14206865"
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager" --install "platforms;android-35" "build-tools;35.0.0" "ndk;29.0.14206865"
       - name: Build and verify APK
-        run: bash tools/build-android.sh
+        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865" bash tools/build-android.sh
       - uses: actions/upload-artifact@v4
         with:
           name: VetrOFF-Android-arm64-debug

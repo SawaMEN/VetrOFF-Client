@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -84,6 +85,13 @@ public final class TunnelService extends VpnService {
                 .addAddress("198.18.0.1", 30).addAddress("fd00:1822::1", 64)
                 .addRoute("0.0.0.0", 0).addRoute("::", 0)
                 .addDisallowedApplication(getPackageName());
+            for (String bypass : new ProfileStore(this).bypassPackages()) {
+                try {
+                    builder.addDisallowedApplication(bypass);
+                } catch (PackageManager.NameNotFoundException ignored) {
+                    // The exclusion can outlive an app that has been uninstalled.
+                }
+            }
             if (protocol == Protocol.NAIVE) builder.addDnsServer(SocksTunnel.NAIVE_DNS);
             else builder.addDnsServer(DNS4).addDnsServer(DNS6);
             tun = builder.establish();
@@ -172,6 +180,13 @@ public final class TunnelService extends VpnService {
 
     private void setStatus(Status value) {
         status = value;
+        TunnelLog.add(switch (value) {
+            case IDLE -> "Туннель закрыт";
+            case STARTING -> "Запуск VPN";
+            case READY -> "Локальный TUN запущен";
+            case STOPPING -> "Закрытие VPN";
+            case FAILED -> "Ошибка запуска или остановка ядра";
+        });
         sendBroadcast(new Intent(STATE_CHANGED).setPackage(getPackageName()));
     }
 
