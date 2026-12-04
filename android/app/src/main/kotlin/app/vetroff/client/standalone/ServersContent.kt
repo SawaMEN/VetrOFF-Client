@@ -24,7 +24,7 @@ import kotlin.math.roundToInt
 
 internal class ServersContent(
     context: Context,
-    private val profiles: Profiles,
+    private var profiles: Profiles,
     search: String,
     private val order: ServerOrder,
     private val selectable: Boolean,
@@ -105,6 +105,11 @@ internal class ServersContent(
         refresh()
     }
 
+    fun replaceProfiles(latest: Profiles) {
+        profiles = latest
+        refresh()
+    }
+
     fun refresh() {
         listed = visibleServers()
         summary.text = if (probes.isTesting) "Проверено ${probes.completed} из ${probes.total}" else "Серверов: ${listed.size}"
@@ -131,7 +136,9 @@ internal class ServersContent(
         addView(column().apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(label(profile.name, 16, textColor, true))
-            addView(label(profile.protocol.label, 12, muted))
+            val detail = if (profile.removedFromSubscription) "${profile.protocol.label} · До отключения"
+                else profile.protocol.label
+            addView(label(detail, 12, muted))
             if (selectable) {
                 isFocusable = true
                 tag = "select:${profile.id}"

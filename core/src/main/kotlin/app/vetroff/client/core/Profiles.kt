@@ -8,9 +8,18 @@ data class Profile(
     val protocol: Protocol,
     val link: String,
     val subscription: String = "",
+    val removedFromSubscription: Boolean = false,
 )
 
-data class Subscription(val id: String, val name: String, val url: String)
+data class Subscription(
+    val id: String,
+    val name: String,
+    val url: String,
+    val lastAttemptMillis: Long = 0,
+    val lastSuccessMillis: Long = 0,
+    val refreshFailed: Boolean = false,
+    val autoRefresh: Boolean = true,
+)
 
 data class Profiles(
     val entries: List<Profile> = emptyList(),
@@ -35,15 +44,43 @@ data class Profiles(
         })
     }
 
-    fun update(subscription: Subscription, imported: List<SubscriptionImport.Entry>): Profiles {
-        val previous = entries.filter { it.subscription == subscription.id }.associateBy { it.link }
-        val refreshed = imported.distinctBy { it.link }.map {
-            val id = previous[it.link]?.id ?: UUID.randomUUID().toString()
-            Profile(id, it.name, it.protocol, it.link, subscription.id)
+    fun refreshSubscription(
+        source: Subscription,
+        result: List<SubscriptionImport.Entry>?,
+        fetchedAtMillis: Long,
+        activeProfileId: String?,
+        allowNew: Boolean = false,
+    ): Profiles {
+        val existing = subscriptions.firstOrNull { it.id == source.id }
+        if (existing != source && (existing != null || !allowNew)) return this
+        if (result.isNullOrEmpty() && existing == null) return this
+        val success = !result.isNullOrEmpty()
+        val updated = source.copy(
+            lastAttemptMillis = fetchedAtMillis,
+            lastSuccessMillis = if (success) fetchedAtMillis else source.lastSuccessMillis,
+            refreshFailed = !success,
+        )
+        val nextSubscriptions = if (existing == null) subscriptions + updated else subscriptions.map {
+            if (it.id == source.id) updated else it
         }
-        return withSelection(entries.filterNot { it.subscription == subscription.id } + refreshed)
-            .copy(subscriptions = subscriptions.filterNot { it.id == subscription.id } + subscription)
+        if (result.isNullOrEmpty()) return copy(subscriptions = nextSubscriptions)
+
+        val previous = entries.filter { it.subscription == source.id }.associateBy { it.link }
+        val refreshed = result.distinctBy { it.link }.map {
+            val id = previous[it.link]?.id ?: UUID.randomUUID().toString()
+            Profile(id, it.name, it.protocol, it.link, source.id)
+        }
+        val active = previous.values.firstOrNull { it.id == activeProfileId }
+        val kept = if (active != null && refreshed.none { it.id == active.id }) {
+            listOf(active.copy(removedFromSubscription = true))
+        } else emptyList()
+        val next = entries.filterNot { it.subscription == source.id } + refreshed + kept
+        return withSelection(next).copy(subscriptions = nextSubscriptions)
     }
+
+    fun pruneRemovedProfiles(): Profiles =
+        if (entries.none { it.removedFromSubscription }) this
+        else withSelection(entries.filterNot { it.removedFromSubscription })
 
     fun deleteSubscription(id: String): Profiles =
         withSelection(entries.filterNot { it.subscription == id })
@@ -51,6 +88,9 @@ data class Profiles(
 
     private fun withSelection(profiles: List<Profile>): Profiles = copy(
         entries = profiles,
-        selectedId = profiles.firstOrNull { it.id == selectedId }?.id ?: profiles.firstOrNull()?.id.orEmpty(),
+        selectedId = profiles.firstOrNull { it.id == selectedId }?.id
+            ?: selected?.subscription?.takeIf(String::isNotEmpty)?.let { source ->
+                profiles.firstOrNull { it.subscription == source }?.id
+            } ?: profiles.firstOrNull()?.id.orEmpty(),
     )
 }

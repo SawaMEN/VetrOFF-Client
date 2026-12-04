@@ -66,6 +66,7 @@ class TunnelService : VpnService() {
         if (status.isActive) return START_NOT_STICKY
         val id = intent.getStringExtra(PROFILE)
         val profile = ProfileStore(this).read().entries.firstOrNull { it.id == id }
+        activeProfileId = profile?.id
         publish(ConnectionStatus.STARTING)
         startForeground(NOTIFICATION_ID, notification("Запуск туннеля…"))
         worker.execute { startTunnel(profile) }
@@ -177,6 +178,10 @@ class TunnelService : VpnService() {
     private fun publish(value: ConnectionStatus) {
         if (value != ConnectionStatus.READY) traffic = null
         status = value
+        if (!value.isActive) {
+            activeProfileId = null
+            runCatching { ProfileStore(this).update { it.pruneRemovedProfiles() } }
+        }
         TunnelLog.add(when (value) {
             ConnectionStatus.IDLE -> "Туннель закрыт"
             ConnectionStatus.STARTING -> "Запуск VPN"
@@ -201,6 +206,8 @@ class TunnelService : VpnService() {
         const val STOP = "app.vetroff.client.standalone.STOP"
         const val PROFILE = "profile"
         @Volatile var traffic: TrafficSample? = null
+            private set
+        @Volatile var activeProfileId: String? = null
             private set
         @Volatile var status = ConnectionStatus.IDLE
             private set

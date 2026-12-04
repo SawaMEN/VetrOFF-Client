@@ -34,6 +34,7 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import android.text.format.DateFormat
 import app.vetroff.client.core.ConnectionStatus
 import app.vetroff.client.core.Profile
 import app.vetroff.client.core.Profiles
@@ -81,6 +82,10 @@ class MainActivity : Activity() {
     private val display by lazy { getSharedPreferences("display", MODE_PRIVATE) }
     private val events = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == SubscriptionUpdates.PROFILES_CHANGED) {
+                serversContent?.replaceProfiles(profiles.read()) ?: render()
+                return
+            }
             launching = false
             if (!completeServerSwitch()) render()
         }
@@ -132,7 +137,9 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         launching = false
-        val filter = IntentFilter(TunnelService.STATE_CHANGED)
+        if (!TunnelService.status.isActive) runCatching { profiles.update { it.pruneRemovedProfiles() } }
+        SubscriptionUpdates.reconcile(this)
+        val filter = IntentFilter(TunnelService.STATE_CHANGED).apply { addAction(SubscriptionUpdates.PROFILES_CHANGED) }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(events, filter, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(events, filter)
         if (!completeServerSwitch()) render()
@@ -239,6 +246,10 @@ class MainActivity : Activity() {
                 content.addView(row("Оформление", themeLabels[display.getInt("theme", 0)], true, ::themeDialog))
                 gap(content, 8)
                 content.addView(row("Журнал подключения", "Состояние и ошибки VPN", true, ::showLog))
+                gap(content, 8)
+                content.addView(row("Автообновление подписок",
+                    if (SubscriptionUpdates.enabled(this)) "Включено · примерно каждые 6 часов" else "Выключено",
+                    true, ::subscriptionUpdatesDialog))
             }
         }
         if (page != Page.PROFILES && page != Page.SERVERS) root.addView(navigation())
@@ -342,12 +353,8 @@ class MainActivity : Activity() {
         gap(content, 16)
         section(content, "Подписки")
         for (subscription in subscriptions) {
-            content.addView(row(subscription.name, "Управление подпиской", editable) {
-                AlertDialog.Builder(this).setTitle(subscription.name).setItems(arrayOf("Обновить", "Удалить")) { _, choice ->
-                    if (choice == 0) refresh(subscription) else confirm("Удалить подписку и её профили?", subscription.name) {
-                        update { it.deleteSubscription(subscription.id) }
-                    }
-                }.show()
+            content.addView(row(subscription.name, subscriptionSummary(subscription), !loadingSubscription) {
+                subscriptionActions(subscription, editable)
             })
             gap(content, 8)
         }
@@ -557,28 +564,84 @@ class MainActivity : Activity() {
                 false
             } else {
                 refresh(Subscription(UUID.randomUUID().toString(),
-                    name.text.toString().trim().ifEmpty { "Подписка" }, source))
+                    name.text.toString().trim().ifEmpty { "Подписка" }, source), allowNew = true)
                 true
             }
         }.show()
     }
 
-    private fun refresh(subscription: Subscription) {
+    private fun subscriptionSummary(subscription: Subscription): String {
+        val date = subscription.lastSuccessMillis.takeIf { it > 0 }?.let {
+            DateFormat.format("dd.MM.yyyy HH:mm", it).toString()
+        }
+        val update = when {
+            subscription.refreshFailed -> if (date == null) "Ошибка обновления" else "Ошибка · последнее обновление $date"
+            date != null -> "Обновлено $date"
+            else -> "Ожидает обновления"
+        }
+        return if (subscription.autoRefresh) update else "$update · Автообновление выключено"
+    }
+
+    private fun subscriptionActions(subscription: Subscription, editable: Boolean) {
+        val toggle = if (subscription.autoRefresh) "Отключить автообновление" else "Включить автообновление"
+        val labels = if (editable) arrayOf("Обновить", toggle, "Удалить") else arrayOf("Обновить", toggle)
+        AlertDialog.Builder(this).setTitle(subscription.name).setItems(labels) { _, choice ->
+            when (choice) {
+                0 -> refresh(subscription)
+                1 -> update { current ->
+                    current.copy(subscriptions = current.subscriptions.map {
+                        if (it.id == subscription.id) it.copy(autoRefresh = !it.autoRefresh) else it
+                    })
+                }
+                2 -> confirm("Удалить подписку и её профили?", subscription.name) {
+                    if (!TunnelService.status.isActive) update { it.deleteSubscription(subscription.id) }
+                }
+            }
+        }.show()
+    }
+
+    private fun subscriptionUpdatesDialog() {
+        AlertDialog.Builder(this).setTitle("Автообновление подписок")
+            .setSingleChoiceItems(arrayOf("Включено", "Выключено"), if (SubscriptionUpdates.enabled(this)) 0 else 1) { dialog, index ->
+                val scheduled = SubscriptionUpdates.setEnabled(this, index == 0)
+                dialog.dismiss()
+                if (!scheduled) toast("Android пока не запланировал обновления.")
+                render()
+            }.setNegativeButton("Отмена", null).show()
+    }
+
+    private fun refresh(subscription: Subscription, allowNew: Boolean = false) {
         if (loadingSubscription) return
+        val current = profiles.read().subscriptions.firstOrNull { it.id == subscription.id }
+        if (current == null && !allowNew) {
+            render()
+            return
+        }
+        val requested = current ?: subscription
         loadingSubscription = true
         render()
         worker.execute {
-            val entries = runCatching { SubscriptionImport.fetch(subscription.url) }.getOrNull()
+            val entries = runCatching { SubscriptionImport.fetch(requested.url) }.getOrNull()
+            val time = System.currentTimeMillis()
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread
                 loadingSubscription = false
-                if (entries == null) {
-                    toast("Не удалось загрузить совместимые профили.")
+                val changed = runCatching {
+                    profiles.update {
+                        it.refreshSubscription(requested, entries, time, TunnelService.activeProfileId, allowNew && current == null)
+                    }
+                }.getOrElse {
+                    toast("Не удалось сохранить профили.")
                     render()
-                } else {
-                    update { it.update(subscription, entries) }
-                    toast("Загружено профилей: ${entries.size}")
+                    return@runOnUiThread
                 }
+                SubscriptionUpdates.reconcile(this)
+                when {
+                    entries.isNullOrEmpty() -> toast("Не удалось обновить подписку.")
+                    changed -> toast("Загружено профилей: ${entries.size}")
+                    else -> toast("Подписка уже изменилась.")
+                }
+                render()
             }
         }
     }
@@ -644,6 +707,7 @@ class MainActivity : Activity() {
     private fun update(change: (Profiles) -> Profiles) {
         try {
             profiles.update(change)
+            SubscriptionUpdates.reconcile(this)
             render()
         } catch (_: JSONException) {
             toast("Не удалось сохранить профили.")

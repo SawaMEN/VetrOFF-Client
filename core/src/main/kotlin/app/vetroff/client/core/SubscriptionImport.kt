@@ -3,6 +3,8 @@ package app.vetroff.client.core
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URI
+import java.net.URL
+import java.util.concurrent.TimeUnit
 import java.util.Base64
 import javax.net.ssl.HttpsURLConnection
 
@@ -18,9 +20,13 @@ object SubscriptionImport {
         uri.scheme == "https" && uri.host != null && uri.userInfo == null && uri.fragment == null
     }.getOrDefault(false)
 
-    fun fetch(url: String): List<Entry> {
+    fun fetch(
+        url: String,
+        openConnection: (URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection },
+    ): List<Entry> {
         if (!acceptsUrl(url)) throw IOException("Invalid subscription URL")
-        val connection = URI.create(url).toURL().openConnection() as HttpsURLConnection
+        val connection = openConnection(URI.create(url).toURL())
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25)
         connection.connectTimeout = 10000
         connection.readTimeout = 10000
         connection.instanceFollowRedirects = false
@@ -30,6 +36,9 @@ object SubscriptionImport {
                 val data = ByteArrayOutputStream()
                 val buffer = ByteArray(8192)
                 while (true) {
+                    if (Thread.currentThread().isInterrupted || System.nanoTime() >= deadline) {
+                        throw IOException("Subscription request cancelled or timed out")
+                    }
                     val count = input.read(buffer)
                     if (count < 0) break
                     if (data.size() + count > MAX_BYTES) throw IOException("Subscription too large")
