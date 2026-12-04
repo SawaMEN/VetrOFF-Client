@@ -4,7 +4,11 @@ import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.res.ColorStateList
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -38,6 +42,15 @@ internal class StartupSplash(private val activity: Activity, private val host: F
                 textSize = 30f
                 setTextColor(Color.rgb(114, 218, 255))
                 typeface = Typeface.DEFAULT_BOLD
+                addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+                    val width = right - left
+                    if (width > 0 && width != oldRight - oldLeft) {
+                        paint.shader = LinearGradient(0f, 0f, width.toFloat(), 0f,
+                            intArrayOf(0xFFF3F8FA.toInt(), 0xFF72DAFF.toInt(), 0xFF229EFF.toInt()),
+                            null, Shader.TileMode.CLAMP)
+                        invalidate()
+                    }
+                }
             }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(28) })
             if (animated) {
                 addView(ProgressBar(activity).apply {
@@ -52,7 +65,17 @@ internal class StartupSplash(private val activity: Activity, private val host: F
                 setTextColor(Color.rgb(155, 174, 187))
             }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(16) })
         }
-        val overlay = FrameLayout(activity).apply {
+        val overlay = object : FrameLayout(activity) {
+            private val line = Paint().apply { color = 0x092CC9FF }
+
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas)
+                val spacing = dp(56).coerceAtLeast(1)
+                for (x in 0 until width step spacing) canvas.drawLine(x.toFloat(), 0f, x.toFloat(), height.toFloat(), line)
+                for (y in 0 until height step spacing) canvas.drawLine(0f, y.toFloat(), width.toFloat(), y.toFloat(), line)
+            }
+        }.apply {
+            setWillNotDraw(false)
             background = GradientDrawable().apply {
                 gradientType = GradientDrawable.RADIAL_GRADIENT
                 colors = intArrayOf(Color.rgb(9, 35, 46), Color.rgb(2, 5, 6))
