@@ -65,7 +65,10 @@ internal object TunnelClient {
     }
 
     private fun call(context: Context, method: String): Bundle? = runCatching {
-        context.contentResolver.call(Uri.parse("content://${context.packageName}.tunnel-state"), method, null, null)
+        val uri = Uri.parse("content://${context.packageName}.tunnel-state")
+        context.contentResolver.acquireUnstableContentProviderClient(uri)?.use { provider ->
+            provider.call(method, null, null)
+        }
     }.getOrNull()
 }
 

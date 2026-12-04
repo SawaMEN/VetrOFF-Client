@@ -237,7 +237,11 @@ class TunnelService : VpnService() {
         if (ownsTunnel) publish(ConnectionStatus.STOPPING)
         main.postDelayed(stopDeadline, STOP_TIMEOUT_MS)
         worker.execute {
-            val cleaned = closeTunnel()
+            val cleaned = try {
+                closeTunnel()
+            } finally {
+                worker.shutdown()
+            }
             main.post {
                 main.removeCallbacks(stopDeadline)
                 if (!cleaned) {
@@ -253,7 +257,6 @@ class TunnelService : VpnService() {
                 }
             }
         }
-        worker.shutdown()
     }
 
     private fun forceStop() {
