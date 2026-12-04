@@ -34,7 +34,10 @@ tar -xOzf "$out/cores/$(asset_name Mieru)" mieru > "$native/libmieru.so"
 
 bash "$root/tools/build-bridge.sh" "$ndk" "$out"
 cp "$out/hev-libs/arm64-v8a/libhev-socks5-tunnel.so" "$native/"
-bash "$root/tools/build-sudoku.sh" "$root" "$stage" "$native/libvetroff_sudoku_adapter.so"
+android_clang=("$ndk"/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android29-clang)
+test -x "${android_clang[0]}"
+CC="${android_clang[0]}" bash "$root/tools/build-sudoku.sh" "$root" "$stage" "$native/libvetroff_sudoku_adapter.so"
+CC="${android_clang[0]}" bash "$root/tools/build-vetroff-probe.sh" "$root" "$stage" "$native/libvetroff_probe.so"
 
 cp "$stage/sudoku/LICENSE" "$stage/assets/licenses/Sudoku.txt"
 cp "$out/hev/LICENSE" "$stage/assets/licenses/hev-socks5-tunnel.txt"

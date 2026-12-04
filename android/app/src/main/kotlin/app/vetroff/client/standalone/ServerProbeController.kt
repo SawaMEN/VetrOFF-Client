@@ -1,0 +1,108 @@
+package app.vetroff.client.standalone
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import app.vetroff.client.core.Profile
+import app.vetroff.client.core.Protocol
+import app.vetroff.client.core.ProxyConfig
+import app.vetroff.client.core.ServerLatency
+import app.vetroff.client.core.ServerProbeResult
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+
+/** Results and lifecycle methods are confined to the Android UI thread. */
+internal class ServerProbeController(
+    context: Context,
+    private val onChange: () -> Unit,
+) : AutoCloseable {
+    private val context = context.applicationContext
+    private val executor = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private var generation = 0
+    private var job: Future<*>? = null
+    private val values = mutableMapOf<Profile, ServerProbeResult>()
+
+    val results: Map<Profile, ServerProbeResult> get() = values
+    val isTesting: Boolean get() = job != null
+    var completed = 0
+        private set
+    var total = 0
+        private set
+
+    fun start(servers: List<Profile>) {
+        if (isTesting || servers.isEmpty()) return
+        val current = ++generation
+        completed = 0
+        total = servers.size
+        job = executor.submit {
+            for (profile in servers) {
+                if (Thread.currentThread().isInterrupted) return@submit
+                post(current) { values[profile] = ServerProbeResult.Running }
+                val result = try {
+                    ServerProbeResult.Success(measure(profile))
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return@submit
+                } catch (_: Exception) {
+                    ServerProbeResult.Failed
+                }
+                post(current) {
+                    values[profile] = result
+                    completed++
+                }
+            }
+            post(current) { job = null }
+        }
+        onChange()
+    }
+
+    fun cancel() {
+        generation++
+        job?.cancel(true)
+        job = null
+        values.entries.removeAll { it.value == ServerProbeResult.Running }
+        onChange()
+    }
+
+    override fun close() {
+        generation++
+        job?.cancel(true)
+        job = null
+        executor.shutdownNow()
+        main.removeCallbacksAndMessages(null)
+    }
+
+    private fun post(current: Int, update: () -> Unit) {
+        main.post {
+            if (generation == current) {
+                update()
+                onChange()
+            }
+        }
+    }
+
+    private fun measure(profile: Profile): Long =
+        if (profile.protocol == Protocol.VETROFF) measureVetroff(profile)
+        else SocksProcess.start(context, profile) { Thread.currentThread().isInterrupted }.use {
+            ServerLatency.measure(it.port, ProxyConfig.USER, it.password)
+        }
+
+    private fun measureVetroff(profile: Profile): Long {
+        val binary = File(context.applicationInfo.nativeLibraryDir, "libvetroff_probe.so")
+        val child = ProcessBuilder(binary.absolutePath)
+            .redirectError(File("/dev/null")).start()
+        try {
+            child.outputStream.use { it.write(profile.link.toByteArray(Charsets.UTF_8)) }
+            if (!child.waitFor(9, TimeUnit.SECONDS) || child.exitValue() != 0) throw IOException("Probe failed")
+            return child.inputStream.bufferedReader().use { it.readLine()?.toLongOrNull() }
+                ?.takeIf { it in 1..9000 } ?: throw IOException("Probe returned an invalid duration")
+        } finally {
+            if (child.isAlive) child.destroyForcibly()
+            child.inputStream.close()
+        }
+    }
+}

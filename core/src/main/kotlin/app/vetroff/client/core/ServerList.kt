@@ -1,0 +1,37 @@
+package app.vetroff.client.core
+
+enum class ServerOrder {
+    DEFAULT, NAME, LATENCY,
+}
+
+sealed interface ServerProbeResult {
+    data object Running : ServerProbeResult
+    data class Success(val millis: Long) : ServerProbeResult
+    data object Failed : ServerProbeResult
+}
+
+fun listServers(
+    profiles: List<Profile>,
+    search: String,
+    order: ServerOrder,
+    results: Map<Profile, ServerProbeResult>,
+): List<Profile> {
+    val term = search.trim()
+    val matching = profiles.filter {
+        term.isEmpty() || it.name.contains(term, ignoreCase = true) ||
+            it.protocol.label.contains(term, ignoreCase = true)
+    }
+    return when (order) {
+        ServerOrder.DEFAULT -> matching
+        ServerOrder.NAME -> matching.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+        ServerOrder.LATENCY -> matching.sortedWith(
+            compareBy<Profile> {
+                when (results[it]) {
+                    is ServerProbeResult.Success -> 0
+                    ServerProbeResult.Failed -> 2
+                    else -> 1
+                }
+            }.thenBy { (results[it] as? ServerProbeResult.Success)?.millis ?: Long.MAX_VALUE },
+        )
+    }
+}

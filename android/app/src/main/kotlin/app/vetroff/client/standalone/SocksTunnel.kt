@@ -3,61 +3,22 @@ package app.vetroff.client.standalone
 import android.content.Context
 import app.vetroff.client.core.Profile
 import app.vetroff.client.core.Protocol
-import app.vetroff.client.core.ProxyConfig
 import app.vetroff.client.core.ProxyConfig.HOST
 import app.vetroff.client.core.ProxyConfig.USER
 import hev.htproxy.TProxyService
-import java.io.File
 import java.io.IOException
-import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.ServerSocket
-import java.net.Socket
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.UUID
-import java.util.concurrent.TimeUnit
 
 internal class SocksTunnel private constructor(private val directory: Path) : AutoCloseable {
-    private var core: Process? = null
+    private var core: SocksProcess? = null
     private var bridge: TProxyService? = null
 
     private fun startCore(context: Context, profile: Profile, fd: Int, mtu: Int, cancelled: () -> Boolean) {
-        val port = ServerSocket(0, 1, InetAddress.getByName(HOST)).use { it.localPort }
-        val password = UUID.randomUUID().toString()
-        val configPath = directory.resolve("client.json")
-        val binary = when (profile.protocol) {
-            Protocol.NAIVE -> "libnaive.so"
-            Protocol.HYSTERIA -> "libhysteria.so"
-            Protocol.SUDOKU -> "libvetroff_sudoku_adapter.so"
-            Protocol.MIERU -> "libmieru.so"
-            Protocol.VETROFF -> error("VetroffProxy uses the Android TUN library")
-        }
-        val args = when (profile.protocol) {
-            Protocol.HYSTERIA -> listOf("client", "--config", configPath.toString())
-            Protocol.MIERU -> listOf("run")
-            else -> listOf(configPath.toString())
-        }
-
-        Files.write(configPath, ProxyConfig.create(profile, port, password).toByteArray())
-        val executable = File(context.applicationInfo.nativeLibraryDir, binary).absolutePath
-        val process = ProcessBuilder(listOf(executable) + args).directory(directory.toFile())
-            .redirectOutput(File("/dev/null")).redirectErrorStream(true)
-        process.environment().apply {
-            put("HOME", directory.toString())
-            put("TMPDIR", directory.toString())
-            put("HYSTERIA_DISABLE_UPDATE_CHECK", "1")
-            if (profile.protocol == Protocol.SUDOKU) {
-                put("VETROFF_SOCKS_PASSWORD", password)
-                put("SUDOKU_LOG_LEVEL", "error")
-            }
-            if (profile.protocol == Protocol.MIERU) put("MIERU_CONFIG_JSON_FILE", configPath.toString())
-        }
-        val child = process.start()
-        core = child
-        child.outputStream.close()
-        waitForListener(child, port, password, cancelled)
-
+        val proxy = SocksProcess.start(context, profile, cancelled)
+        core = proxy
+        val port = proxy.port
+        val password = proxy.password
         var bridgeConfig = """
             tunnel:
               name: vetroff
@@ -89,33 +50,6 @@ internal class SocksTunnel private constructor(private val directory: Path) : Au
         if (!tunnel.TProxyStartService(bridgePath.toString(), fd)) throw IOException("Unable to start TUN bridge")
     }
 
-    private fun waitForListener(child: Process, port: Int, password: String, cancelled: () -> Boolean) {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
-        val userBytes = USER.toByteArray(Charsets.US_ASCII)
-        val secret = password.toByteArray(Charsets.US_ASCII)
-        while (child.isAlive && !cancelled() && System.nanoTime() < deadline) {
-            try {
-                Socket().use { socket ->
-                    socket.connect(InetSocketAddress(HOST, port), 250)
-                    socket.soTimeout = 350
-                    val input = socket.getInputStream()
-                    val output = socket.getOutputStream()
-                    output.write(byteArrayOf(5, 1, 2))
-                    if (input.read() != 5 || input.read() != 2) throw IOException("SOCKS auth unavailable")
-                    output.write(byteArrayOf(1, userBytes.size.toByte()))
-                    output.write(userBytes)
-                    output.write(secret.size)
-                    output.write(secret)
-                    if (input.read() == 1 && input.read() == 0) return
-                }
-            } catch (_: IOException) {
-                // Wait for the process to publish its authenticated listener.
-            }
-            Thread.sleep(100)
-        }
-        throw IOException("Protocol client did not open its local listener")
-    }
-
     fun trafficCounters(): LongArray? = bridge?.TProxyGetStats()
 
     fun running(): Boolean = core?.isAlive == true && bridge?.TProxyIsRunning() == true
@@ -124,15 +58,7 @@ internal class SocksTunnel private constructor(private val directory: Path) : Au
         try {
             bridge?.TProxyStopService()
         } finally {
-            core?.let {
-                it.destroy()
-                try {
-                    if (!it.waitFor(1, TimeUnit.SECONDS)) it.destroyForcibly()
-                } catch (_: InterruptedException) {
-                    it.destroyForcibly()
-                    Thread.currentThread().interrupt()
-                }
-            }
+            core?.close()
             directory.toFile().deleteRecursively()
         }
     }

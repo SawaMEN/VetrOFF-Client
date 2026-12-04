@@ -38,6 +38,7 @@ import app.vetroff.client.core.ConnectionStatus
 import app.vetroff.client.core.Profile
 import app.vetroff.client.core.Profiles
 import app.vetroff.client.core.Protocol
+import app.vetroff.client.core.ServerOrder
 import app.vetroff.client.core.Subscription
 import app.vetroff.client.core.SubscriptionImport
 import org.json.JSONException
@@ -50,7 +51,8 @@ class MainActivity : Activity() {
         HOME("Главная", R.drawable.native_power),
         PRIVACY("Приватность", R.drawable.native_shield),
         SETTINGS("Настройки", R.drawable.native_settings),
-        PROFILES("Профили", R.drawable.settings_view_list)
+        PROFILES("Профили", R.drawable.settings_view_list),
+        SERVERS("Серверы", R.drawable.native_flash)
     }
 
     private lateinit var profiles: ProfileStore
@@ -58,6 +60,10 @@ class MainActivity : Activity() {
     private lateinit var palette: Palette
     private var startupSplash: StartupSplash? = null
     private var trafficPanel: TrafficPanel? = null
+    private var serversContent: ServersContent? = null
+    private var serverSearch = ""
+    private var pendingServerSwitch: String? = null
+    private val serverProbes by lazy { ServerProbeController(this) { serversContent?.refresh() } }
     private val displayUpdates = Handler(Looper.getMainLooper())
     private val updateTraffic = object : Runnable {
         override fun run() {
@@ -76,7 +82,7 @@ class MainActivity : Activity() {
     private val events = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             launching = false
-            render()
+            if (!completeServerSwitch()) render()
         }
     }
 
@@ -103,6 +109,8 @@ class MainActivity : Activity() {
         profiles = ProfileStore(this)
         page = Page.entries.firstOrNull { it.name == savedInstanceState?.getString("page") } ?: Page.HOME
         pendingProfile = savedInstanceState?.getString("pendingProfile")
+        pendingServerSwitch = savedInstanceState?.getString("pendingServerSwitch")
+        serverSearch = savedInstanceState?.getString("serverSearch").orEmpty()
         root = column().apply {
             background = BrandBackground(palette.background, palette.accent, palette.tertiary)
             setOnApplyWindowInsetsListener { view, insets ->
@@ -127,7 +135,7 @@ class MainActivity : Activity() {
         val filter = IntentFilter(TunnelService.STATE_CHANGED)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(events, filter, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(events, filter)
-        render()
+        if (!completeServerSwitch()) render()
         displayUpdates.post(updateTraffic)
     }
 
@@ -139,6 +147,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         startupSplash?.remove()
+        serverProbes.close()
         worker.shutdownNow()
         super.onDestroy()
     }
@@ -150,6 +159,8 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("pendingProfile", pendingProfile)
+        outState.putString("pendingServerSwitch", pendingServerSwitch)
+        outState.putString("serverSearch", serverSearch)
         outState.putString("page", page.name)
         super.onSaveInstanceState(outState)
     }
@@ -165,16 +176,19 @@ class MainActivity : Activity() {
 
     private fun render() {
         trafficPanel = null
+        serversContent = null
         root.removeAllViews()
         val state = profiles.read()
         val status = TunnelService.status
-        val busy = launching || status.isBusy
+        val busy = launching || status.isBusy || pendingServerSwitch != null
         val editable = !busy && !status.isActive && !loadingSubscription && !readingDocument
         val header = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), 0, dp(12), 0)
         }
-        if (page == Page.PROFILES) header.addView(iconAction(R.drawable.native_close, "Назад", { open(Page.HOME) }), fixed(48, 48))
+        if (page == Page.PROFILES || page == Page.SERVERS) {
+            header.addView(iconAction(R.drawable.native_back_arrow, "Назад", { open(Page.HOME) }), fixed(48, 48))
+        }
         if (page == Page.HOME) {
             header.addView(ImageView(this).apply { setImageResource(R.drawable.vetroff_app_logo) },
                 fixed(28, 28).apply { marginEnd = dp(8) })
@@ -187,10 +201,24 @@ class MainActivity : Activity() {
             header.addView(label("$version dev", 12, palette.muted))
             header.addView(iconAction(R.drawable.home_health, "Диагностика", ::showLog), fixed(48, 48))
         }
+        if (page == Page.SERVERS) {
+            header.addView(iconAction(R.drawable.native_outbound_sort, "Сортировка", ::serverSortDialog), fixed(48, 48))
+        }
         if (page == Page.HOME || page == Page.PROFILES) {
             header.addView(iconAction(R.drawable.home_add, "Добавить профиль", ::addMenu, tonal = true).apply { isEnabled = editable }, fixed(48, 48))
         }
         root.addView(header)
+
+        if (page == Page.SERVERS) {
+            val list = ServersContent(this, state, serverSearch, serverOrder(),
+                !busy && !loadingSubscription && !readingDocument, palette.surface, palette.accent,
+                palette.text, palette.muted, palette.outline, palette.error, serverProbes,
+                { serverSearch = it }, ::selectServer)
+            serversContent = list
+            list.setPadding(dp(20), dp(12), dp(20), dp(12))
+            root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+            return
+        }
 
         val content = column().apply { setPadding(dp(20), dp(12), dp(20), dp(20)) }
         val scroll = ScrollView(this).apply {
@@ -201,6 +229,7 @@ class MainActivity : Activity() {
         when (page) {
             Page.HOME -> home(content, state.selected, status, busy, editable)
             Page.PROFILES -> showProfiles(content, state.entries, state.selectedId, state.subscriptions, editable)
+            Page.SERVERS -> Unit
             Page.PRIVACY -> {
                 section(content, "Маршрутизация")
                 content.addView(row("Приложения вне VPN", "Исключения для выбранных приложений", editable, ::routingDialog))
@@ -212,7 +241,7 @@ class MainActivity : Activity() {
                 content.addView(row("Журнал подключения", "Состояние и ошибки VPN", true, ::showLog))
             }
         }
-        if (page != Page.PROFILES) root.addView(navigation())
+        if (page != Page.PROFILES && page != Page.SERVERS) root.addView(navigation())
     }
 
     private fun home(content: LinearLayout, selected: Profile?, status: ConnectionStatus, busy: Boolean, editable: Boolean) {
@@ -237,7 +266,9 @@ class MainActivity : Activity() {
             setOnClickListener { open(Page.PROFILES) }
             isFocusable = true
         })
-        gap(content, 30)
+        gap(content, 8)
+        content.addView(row("Серверы", "Выбор сервера и проверка задержки", true) { open(Page.SERVERS) })
+        gap(content, 24)
         val ready = status == ConnectionStatus.READY
         val actionName = when {
             launching || status == ConnectionStatus.STARTING -> "Подключение…"
@@ -342,6 +373,48 @@ class MainActivity : Activity() {
                 contentDescription = destination.title
             }, LinearLayout.LayoutParams(0, -1, 1f))
         }
+    }
+
+    private fun serverOrder(): ServerOrder =
+        ServerOrder.entries.firstOrNull { it.name == display.getString("serverOrder", null) } ?: ServerOrder.DEFAULT
+
+    private fun serverSortDialog() {
+        val labels = arrayOf("По порядку", "По названию", "По задержке")
+        AlertDialog.Builder(this).setTitle("Сортировка серверов")
+            .setSingleChoiceItems(labels, serverOrder().ordinal) { dialog, index ->
+                display.edit().putString("serverOrder", ServerOrder.entries[index].name).apply()
+                dialog.dismiss()
+                render()
+            }.show()
+    }
+
+    private fun selectServer(profile: Profile) {
+        if (profiles.read().selectedId == profile.id) return
+        when (TunnelService.status) {
+            ConnectionStatus.IDLE, ConnectionStatus.FAILED -> update { it.copy(selectedId = profile.id) }
+            ConnectionStatus.READY -> confirm("Переподключиться?", "VPN на короткое время отключится. Новый сервер: ${profile.name}", "Переподключиться") {
+                if (TunnelService.status != ConnectionStatus.READY || pendingServerSwitch != null) return@confirm
+                pendingServerSwitch = profile.id
+                try {
+                    startService(Intent(this, TunnelService::class.java).setAction(TunnelService.STOP))
+                } catch (_: IllegalStateException) {
+                    pendingServerSwitch = null
+                    toast("Не удалось остановить VPN.")
+                }
+                render()
+            }
+            else -> Unit
+        }
+    }
+
+    private fun completeServerSwitch(): Boolean {
+        val next = pendingServerSwitch ?: return false
+        if (TunnelService.status.isActive) return false
+        pendingServerSwitch = null
+        if (profiles.read().entries.none { it.id == next }) return false
+        update { it.copy(selectedId = next) }
+        requestVpn(next)
+        return true
     }
 
     private fun addMenu() {
