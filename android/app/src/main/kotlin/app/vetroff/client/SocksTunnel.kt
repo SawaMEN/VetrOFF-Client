@@ -14,9 +14,8 @@ internal class SocksTunnel private constructor(private val directory: Path) : Au
     private var core: SocksProcess? = null
     private var bridge: TProxyService? = null
 
-    private fun startCore(context: Context, profile: Profile, fd: Int, mtu: Int, cancelled: () -> Boolean) {
-        val proxy = SocksProcess.start(context, profile, cancelled)
-        core = proxy
+    fun attach(protocol: Protocol, fd: Int, mtu: Int) {
+        val proxy = checkNotNull(core)
         val port = proxy.port
         val password = proxy.password
         var bridgeConfig = """
@@ -34,7 +33,7 @@ internal class SocksTunnel private constructor(private val directory: Path) : Au
             misc:
               log-level: error
         """.trimIndent() + "\n"
-        if (profile.protocol == Protocol.NAIVE) bridgeConfig += """
+        if (protocol == Protocol.NAIVE) bridgeConfig += """
             mapdns:
               address: $NAIVE_DNS
               port: 53
@@ -56,20 +55,23 @@ internal class SocksTunnel private constructor(private val directory: Path) : Au
 
     override fun close() {
         try {
-            bridge?.TProxyStopService()
-        } finally {
             core?.close()
-            directory.toFile().deleteRecursively()
+        } finally {
+            try {
+                check(bridge?.TProxyStopService() != false)
+            } finally {
+                directory.toFile().deleteRecursively()
+            }
         }
     }
 
     companion object {
         const val NAIVE_DNS = "198.18.0.2"
 
-        fun start(context: Context, profile: Profile, fd: Int, mtu: Int, cancelled: () -> Boolean): SocksTunnel {
+        fun prepare(context: Context, profile: Profile, cancelled: () -> Boolean): SocksTunnel {
             val tunnel = SocksTunnel(Files.createTempDirectory(context.cacheDir.toPath(), "tunnel-"))
             try {
-                tunnel.startCore(context, profile, fd, mtu, cancelled)
+                tunnel.core = SocksProcess.start(context, profile, cancelled)
                 return tunnel
             } catch (failure: Exception) {
                 runCatching { tunnel.close() }.exceptionOrNull()?.let(failure::addSuppressed)

@@ -69,8 +69,11 @@ class MainActivity : Activity() {
         SERVERS("Серверы", R.drawable.native_flash),
         APPS("Приложения", R.drawable.settings_layers),
         LOGS("Журнал подключения", R.drawable.settings_description),
-        ABOUT("О приложении", R.drawable.native_info),
+        ABOUT("О приложении", R.drawable.settings_info),
         DIAGNOSTICS("Диагностика", R.drawable.home_health),
+        GENERAL("Общие настройки", R.drawable.native_settings),
+        TUNNEL("Туннель", R.drawable.settings_layers),
+        DNS("DNS", R.drawable.settings_dns),
     }
 
     private lateinit var profiles: ProfileStore
@@ -86,6 +89,7 @@ class MainActivity : Activity() {
     private var logLevel: TunnelLog.Level? = null
     private var logParent = Page.HOME
     private var diagnosticsParent = Page.HOME
+    private var profilesParent = Page.HOME
     private var refreshDiagnostics: (() -> Unit)? = null
     private var frozenLog: List<TunnelLog.Entry>? = null
     private var logRows: LinearLayout? = null
@@ -156,6 +160,8 @@ class MainActivity : Activity() {
         }
         diagnosticsParent = if (savedInstanceState?.getString("diagnosticsParent") == Page.SETTINGS.name)
             Page.SETTINGS else Page.HOME
+        profilesParent = if (savedInstanceState?.getString("profilesParent") == Page.SETTINGS.name)
+            Page.SETTINGS else Page.HOME
         savedInstanceState?.getString("routingMode")?.let { mode ->
             routingDraft = AppRouting(AppRoutingMode.valueOf(mode),
                 savedInstanceState.getStringArrayList("routingInclude").orEmpty().toSet(),
@@ -223,6 +229,7 @@ class MainActivity : Activity() {
         outState.putBoolean("hideSystemApps", hideSystemApps)
         outState.putString("logParent", logParent.name)
         outState.putString("diagnosticsParent", diagnosticsParent.name)
+        outState.putString("profilesParent", profilesParent.name)
         routingDraft?.let {
             outState.putString("routingMode", it.mode.name)
             outState.putStringArrayList("routingInclude", ArrayList(it.included))
@@ -237,7 +244,8 @@ class MainActivity : Activity() {
             Page.HOME -> super.onBackPressed()
             Page.APPS -> open(Page.PRIVACY)
             Page.LOGS -> open(logParent)
-            Page.ABOUT -> open(Page.SETTINGS)
+            Page.ABOUT, Page.GENERAL, Page.TUNNEL, Page.DNS -> open(Page.SETTINGS)
+            Page.PROFILES -> open(profilesParent)
             Page.DIAGNOSTICS -> open(diagnosticsParent)
             else -> open(Page.HOME)
         }
@@ -245,6 +253,7 @@ class MainActivity : Activity() {
 
     private fun open(destination: Page) {
         if (page == Page.APPS && destination != Page.APPS) routingDraft = null
+        if (destination == Page.PROFILES && page != Page.PROFILES) profilesParent = page
         page = destination
         render()
     }
@@ -275,8 +284,6 @@ class MainActivity : Activity() {
         header.addView(label(heading, 20, palette.text, true).apply { gravity = Gravity.CENTER_VERTICAL },
             LinearLayout.LayoutParams(0, dp(54), 1f))
         if (page == Page.HOME) {
-            val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
-            header.addView(label("$version dev", 12, palette.muted))
             header.addView(iconAction(R.drawable.home_health, "Диагностика", ::openDiagnostics), fixed(48, 48))
         }
         if (page == Page.SERVERS) {
@@ -321,6 +328,8 @@ class MainActivity : Activity() {
             Page.ABOUT -> showAbout(content)
             Page.DIAGNOSTICS -> showDiagnostics(content, state.entries.firstOrNull { it.id == TunnelService.activeProfileId }
                 ?: state.selected, status, busy)
+            Page.TUNNEL, Page.DNS -> showTunnelSettings(content, editable)
+            Page.GENERAL -> showGeneralSettings(content)
             Page.PRIVACY -> {
                 section(content, "Маршрутизация")
                 val routing = profiles.appRouting()
@@ -329,21 +338,14 @@ class MainActivity : Activity() {
                     true) { open(Page.APPS) })
             }
             Page.SETTINGS -> {
-                section(content, "Приложение")
-                content.addView(settingRow(R.drawable.native_settings, "Оформление", themeLabels[display.getInt("theme", 0)], true, ::themeDialog))
-                gap(content, 8)
-                content.addView(settingRow(R.drawable.home_health, "Диагностика", "VPN, сеть и проверка сервера", true, ::openDiagnostics))
-                gap(content, 8)
-                content.addView(settingRow(R.drawable.settings_description, "Журнал подключения", "Состояние и ошибки VPN", true, ::showLog))
-                gap(content, 8)
-                content.addView(settingRow(R.drawable.native_info, "О приложении", "Версия и исходный код", true) { open(Page.ABOUT) })
-                gap(content, 20)
-                section(content, "Профили и подписки")
-                content.addView(settingRow(R.drawable.native_arrow_down, "Автообновление подписок",
-                    if (SubscriptionUpdates.enabled(this)) "Включено · примерно каждые 6 часов" else "Выключено",
-                    true, ::subscriptionUpdatesDialog))
-                gap(content, 8)
-                content.addView(settingRow(R.drawable.native_file, "Резервная копия", "Экспорт и восстановление", editable, ::backupMenu))
+                val sections = listOf(Page.PROFILES, Page.GENERAL, Page.TUNNEL, Page.DNS, Page.LOGS, Page.ABOUT)
+                for (destination in sections) {
+                    content.addView(settingRow(destination.icon, destination.title, "", true) {
+                        if (destination == Page.LOGS) showLog() else open(destination)
+                    })
+                    gap(content, 8)
+                }
+                content.addView(settingRow(R.drawable.native_file, "Резервная копия", "Профили и подписки", editable, ::backupMenu))
             }
         }
         if (page in listOf(Page.HOME, Page.PRIVACY, Page.SETTINGS)) root.addView(navigation())
@@ -356,7 +358,6 @@ class MainActivity : Activity() {
             gap(content, 20)
             content.addView(label("Добавьте профиль, чтобы подключиться", 19, palette.text, true).centered())
             gap(content, 12)
-            content.addView(button("Добавить профиль", editable, ::addMenu))
             return
         }
         content.addView(LinearLayout(this).apply {
@@ -375,8 +376,10 @@ class MainActivity : Activity() {
         content.addView(row("Серверы", "Выбор сервера и проверка задержки", true) { open(Page.SERVERS) })
         gap(content, 24)
         val ready = status == ConnectionStatus.READY
+        val starting = launching || status == ConnectionStatus.STARTING
+        val canStop = pendingServerSwitch == null && (ready || starting)
         val actionName = when {
-            launching || status == ConnectionStatus.STARTING -> "Подключение…"
+            starting -> "Отменить"
             status == ConnectionStatus.STOPPING -> "Отключение…"
             ready -> "Отключить"
             else -> "Подключить"
@@ -398,12 +401,12 @@ class MainActivity : Activity() {
             elevation = dp(4).toFloat()
             contentDescription = actionName
             stateDescriptionCompat(this, statusText(status))
-            isEnabled = !busy && !loadingSubscription && !readingDocument && (ready || selected != null)
+            isEnabled = canStop || (!busy && !loadingSubscription && !readingDocument && selected != null)
             addView(icon(if (status == ConnectionStatus.FAILED) R.drawable.privacy_error else R.drawable.home_power, text), fixed(48, 48))
             gap(this, 12)
             addView(label(actionName, 16, text, true).centered())
             setOnClickListener {
-                if (ready) startService(Intent(this@MainActivity, TunnelService::class.java).setAction(TunnelService.STOP))
+                if (canStop) requestStop()
                 else selected?.let { requestVpn(it.id) }
             }
         }
@@ -412,9 +415,6 @@ class MainActivity : Activity() {
         content.addView(label(statusText(status), 15,
             if (status == ConnectionStatus.FAILED) palette.error else palette.muted).centered())
         gap(content, 8)
-        if (ready || status == ConnectionStatus.FAILED) {
-            content.addView(button("Диагностика", true, ::openDiagnostics))
-        }
         gap(content, 12)
         TrafficPanel(this, palette.accent, palette.surface, palette.text, palette.muted, palette.outline).also {
             trafficPanel = it
@@ -512,6 +512,7 @@ class MainActivity : Activity() {
         val next = pendingServerSwitch ?: return false
         if (TunnelService.status.isActive) return false
         pendingServerSwitch = null
+        if (TunnelService.status != ConnectionStatus.IDLE) return false
         if (profiles.read().entries.none { it.id == next }) return false
         update { it.copy(selectedId = next) }
         requestVpn(next)
@@ -919,10 +920,75 @@ class MainActivity : Activity() {
             }.setNegativeButton("Отмена", null).show()
     }
 
+    private fun showGeneralSettings(content: LinearLayout) {
+        content.addView(settingRow(R.drawable.native_settings, "Оформление", themeLabels[display.getInt("theme", 0)], true, ::themeDialog))
+        gap(content, 8)
+        content.addView(settingRow(R.drawable.native_arrow_down, "Автообновление подписок",
+            if (SubscriptionUpdates.enabled(this)) "Включено · примерно каждые 6 часов" else "Выключено",
+            true, ::subscriptionUpdatesDialog))
+    }
+
+    private fun showTunnelSettings(content: LinearLayout, editable: Boolean) {
+        val store = TunnelSettingsStore(this)
+        val settings = store.read()
+        if (page == Page.TUNNEL) {
+            content.addView(settingRow(R.drawable.settings_layers, "MTU", settings.mtu.toString(), editable) {
+                val form = form()
+                val field = field(form, "1280–1500", settings.mtu.toString())
+                field.inputType = InputType.TYPE_CLASS_NUMBER
+                formDialog("MTU туннеля", form, "Сохранить") {
+                    val mtu = field.text.toString().toIntOrNull()
+                    if (mtu == null || mtu !in TunnelSettings.MTU_RANGE) {
+                        field.error = "Допустимый диапазон 1280–1500"
+                        false
+                    } else {
+                        store.save(settings.copy(mtu = mtu))
+                        render()
+                        true
+                    }
+                }.show()
+            })
+        } else {
+            for (ipv6 in listOf(false, true)) {
+                val name = if (ipv6) "DNS IPv6" else "DNS IPv4"
+                val value = if (ipv6) settings.dns6 else settings.dns4
+                content.addView(settingRow(R.drawable.settings_dns, name, value, editable) {
+                    val form = form()
+                    val field = field(form, name, value)
+                    formDialog(name, form, "Сохранить") {
+                        val address = field.text.toString().trim()
+                        if (!TunnelSettings.validDns(address, ipv6)) {
+                            field.error = "Введите числовой адрес ${if (ipv6) "IPv6" else "IPv4"}"
+                            false
+                        } else {
+                            store.save(if (ipv6) settings.copy(dns6 = address) else settings.copy(dns4 = address))
+                            render()
+                            true
+                        }
+                    }.show()
+                })
+                gap(content, 8)
+            }
+            content.addView(label("NaiveProxy использует встроенный DNS.", 13, palette.muted))
+        }
+        gap(content, 8)
+        if (!editable) content.addView(label("Остановите VPN, чтобы изменить параметры.", 13, palette.muted))
+    }
+
     private fun requestVpn(id: String) {
         pendingProfile = id
         val permission = VpnService.prepare(this)
         if (permission == null) startTunnel() else startActivityForResult(permission, VPN_PERMISSION)
+    }
+
+    private fun requestStop() {
+        try {
+            startService(Intent(this, TunnelService::class.java).setAction(TunnelService.STOP))
+        } catch (_: IllegalStateException) {
+            toast("Android не принял запрос на отключение VPN.")
+        } catch (_: SecurityException) {
+            toast("Android не разрешил отключить VPN.")
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

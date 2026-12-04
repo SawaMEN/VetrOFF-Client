@@ -41,6 +41,11 @@ class TunnelService : VpnService() {
     private lateinit var connectivity: ConnectivityManager
     private var observingNetworks = false
     private var pendingNetworkUpdate: Future<*>? = null
+    private var startup: Future<*>? = null
+    private var monitor: Future<*>? = null
+    private var ownsTunnel = false
+    private var destroyed = false
+    private var stoppedStatus: ConnectionStatus? = null
 
     private val networkUpdate = Runnable {
         try {
@@ -82,7 +87,11 @@ class TunnelService : VpnService() {
             stopTunnel(ConnectionStatus.IDLE)
             return START_NOT_STICKY
         }
-        if (status.isActive) return START_NOT_STICKY
+        if (status.isActive) {
+            if (!ownsTunnel) stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        ownsTunnel = true
         val id = intent.getStringExtra(PROFILE)
         val profile = ProfileStore(this).read().entries.firstOrNull { it.id == id }
         activeProfileId = profile?.id
@@ -94,7 +103,7 @@ class TunnelService : VpnService() {
             stopTunnel(ConnectionStatus.FAILED)
             return START_NOT_STICKY
         }
-        worker.execute { startTunnel(profile) }
+        startup = worker.submit { startTunnel(profile) }
         return START_NOT_STICKY
     }
 
@@ -113,15 +122,20 @@ class TunnelService : VpnService() {
                 failTunnel("Нет разрешения Android на запуск VPN")
                 return
             }
-            val builder = Builder().setSession("VetrOFF").setMtu(MTU).setBlocking(false)
+            val settings = TunnelSettingsStore(this).read()
+            val builder = Builder().setSession("VetrOFF").setMtu(settings.mtu).setBlocking(false)
                 .addAddress("198.18.0.1", 30).addAddress("fd00:1822::1", 64)
                 .addRoute("0.0.0.0", 0).addRoute("::", 0)
             if (!configureAppRouting(builder)) {
                 failTunnel("Для режима «Только выбранные через VPN» нет установленных приложений")
                 return
             }
+            if (profile.protocol != Protocol.VETROFF) {
+                socks = SocksTunnel.prepare(this, profile) { closing }
+            }
+            if (closing) return
             if (profile.protocol == Protocol.NAIVE) builder.addDnsServer(SocksTunnel.NAIVE_DNS)
-            else builder.addDnsServer(DNS4).addDnsServer(DNS6)
+            else builder.addDnsServer(settings.dns4).addDnsServer(settings.dns6)
             val descriptor = builder.establish()
             if (descriptor == null) {
                 failTunnel("Android не создал VPN-интерфейс")
@@ -130,18 +144,21 @@ class TunnelService : VpnService() {
             tun = descriptor
             if (closing) return
             if (profile.protocol == Protocol.VETROFF) {
-                session = Androidtun.start(profile.link, descriptor.fd, MTU, DNS4, DNS6, false)
+                session = Androidtun.start(profile.link, descriptor.fd, settings.mtu, settings.dns4, settings.dns6, false)
             } else {
-                socks = SocksTunnel.start(this, profile, descriptor.fd, MTU) { closing }
+                checkNotNull(socks).attach(profile.protocol, descriptor.fd, settings.mtu)
             }
             main.post {
                 if (!closing) {
-                    worker.scheduleWithFixedDelay(::checkSession, 1, 1, TimeUnit.SECONDS)
+                    monitor = worker.scheduleWithFixedDelay(::checkSession, 1, 1, TimeUnit.SECONDS)
                     publish(ConnectionStatus.READY)
                     getSystemService(NotificationManager::class.java)
                         .notify(NOTIFICATION_ID, notification("VPN-интерфейс запущен"))
                 }
             }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            failTunnel("Запуск VPN прерван")
         } catch (_: Exception) {
             failTunnel("Не удалось запустить VPN-интерфейс или ядро ${profile.protocol.label}")
         } catch (_: LinkageError) {
@@ -207,26 +224,38 @@ class TunnelService : VpnService() {
     private fun stopTunnel(finalStatus: ConnectionStatus) {
         if (closing) return
         closing = true
+        startup?.cancel(true)
+        monitor?.cancel(false)
         pendingNetworkUpdate?.cancel(false)
-        publish(ConnectionStatus.STOPPING)
+        if (ownsTunnel) publish(ConnectionStatus.STOPPING)
         worker.execute {
-            closeTunnel()
+            val cleaned = closeTunnel()
             main.post {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                publish(finalStatus)
+                stoppedStatus = if (cleaned) finalStatus else ConnectionStatus.FAILED
+                if (destroyed) {
+                    if (ownsTunnel) publish(checkNotNull(stoppedStatus))
+                } else {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
             }
         }
         worker.shutdown()
     }
 
-    private fun closeTunnel() {
-        runCatching { session?.stop() }
-        runCatching { socks?.close() }
-        runCatching { tun?.close() }
+    private fun closeTunnel(): Boolean {
+        // The Go session owns a duplicate. The SOCKS bridge borrows the original fd.
+        val socksClosed = runCatching { socks?.close() }.isSuccess
+        val deviceClosed = runCatching { tun?.close() }.isSuccess
+        val sessionClosed = runCatching { session?.stop() }.isSuccess
         session = null
         socks = null
         tun = null
+        if (!socksClosed || !deviceClosed || !sessionClosed) {
+            TunnelLog.add("Ядро или интерфейс VPN не подтвердили остановку", TunnelLog.Level.ERROR)
+            return false
+        }
+        return true
     }
 
     override fun onRevoke() {
@@ -234,14 +263,11 @@ class TunnelService : VpnService() {
     }
 
     override fun onDestroy() {
+        destroyed = true
         if (observingNetworks) runCatching { connectivity.unregisterNetworkCallback(networks) }
-        if (!closing) {
-            closing = true
-            pendingNetworkUpdate?.cancel(false)
-            worker.execute(::closeTunnel)
-            worker.shutdown()
-            publish(ConnectionStatus.IDLE)
-        }
+        val stopped = stoppedStatus
+        if (stopped != null && ownsTunnel) publish(stopped)
+        else stopTunnel(ConnectionStatus.IDLE)
         super.onDestroy()
     }
 
@@ -285,8 +311,5 @@ class TunnelService : VpnService() {
 
         private const val CHANNEL = "tunnel"
         private const val NOTIFICATION_ID = 1
-        private const val MTU = 1500
-        private const val DNS4 = "9.9.9.9"
-        private const val DNS6 = "2620:fe::fe"
     }
 }
