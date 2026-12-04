@@ -51,6 +51,7 @@ import app.vetroff.client.core.ProfileBackup
 import app.vetroff.client.core.Profiles
 import app.vetroff.client.core.Protocol
 import app.vetroff.client.core.ServerOrder
+import app.vetroff.client.core.ServerLatency
 import app.vetroff.client.core.Subscription
 import app.vetroff.client.core.SubscriptionImport
 import org.json.JSONException
@@ -69,6 +70,7 @@ class MainActivity : Activity() {
         APPS("Приложения", R.drawable.settings_layers),
         LOGS("Журнал подключения", R.drawable.settings_description),
         ABOUT("О приложении", R.drawable.native_info),
+        DIAGNOSTICS("Диагностика", R.drawable.home_health),
     }
 
     private lateinit var profiles: ProfileStore
@@ -83,18 +85,26 @@ class MainActivity : Activity() {
     private var logSearch = ""
     private var logLevel: TunnelLog.Level? = null
     private var logParent = Page.HOME
+    private var diagnosticsParent = Page.HOME
+    private var refreshDiagnostics: (() -> Unit)? = null
     private var frozenLog: List<TunnelLog.Entry>? = null
     private var logRows: LinearLayout? = null
     private var renderedLog: List<TunnelLog.Entry>? = null
     private var serverSearch = ""
     private var pendingServerSwitch: String? = null
-    private val serverProbes by lazy { ServerProbeController(this) { serversContent?.refresh() } }
+    private val serverProbes by lazy {
+        ServerProbeController(this) {
+            serversContent?.refresh()
+            refreshDiagnostics?.invoke()
+        }
+    }
     private val displayUpdates = Handler(Looper.getMainLooper())
     private val scheduleSubscriptions = Runnable { SubscriptionUpdates.reconcile(this) }
     private val updateTraffic = object : Runnable {
         override fun run() {
             trafficPanel?.bind(TunnelService.traffic.takeIf { TunnelService.status == ConnectionStatus.READY })
             refreshLog()
+            refreshDiagnostics?.invoke()
             displayUpdates.postDelayed(this, 1000)
         }
     }
@@ -139,7 +149,13 @@ class MainActivity : Activity() {
         serverSearch = savedInstanceState?.getString("serverSearch").orEmpty()
         appSearch = savedInstanceState?.getString("appSearch").orEmpty()
         hideSystemApps = savedInstanceState?.getBoolean("hideSystemApps") ?: false
-        logParent = if (savedInstanceState?.getString("logParent") == Page.SETTINGS.name) Page.SETTINGS else Page.HOME
+        logParent = when (savedInstanceState?.getString("logParent")) {
+            Page.DIAGNOSTICS.name -> Page.DIAGNOSTICS
+            Page.SETTINGS.name -> Page.SETTINGS
+            else -> Page.HOME
+        }
+        diagnosticsParent = if (savedInstanceState?.getString("diagnosticsParent") == Page.SETTINGS.name)
+            Page.SETTINGS else Page.HOME
         savedInstanceState?.getString("routingMode")?.let { mode ->
             routingDraft = AppRouting(AppRoutingMode.valueOf(mode),
                 savedInstanceState.getStringArrayList("routingInclude").orEmpty().toSet(),
@@ -206,6 +222,7 @@ class MainActivity : Activity() {
         outState.putString("appSearch", appSearch)
         outState.putBoolean("hideSystemApps", hideSystemApps)
         outState.putString("logParent", logParent.name)
+        outState.putString("diagnosticsParent", diagnosticsParent.name)
         routingDraft?.let {
             outState.putString("routingMode", it.mode.name)
             outState.putStringArrayList("routingInclude", ArrayList(it.included))
@@ -221,6 +238,7 @@ class MainActivity : Activity() {
             Page.APPS -> open(Page.PRIVACY)
             Page.LOGS -> open(logParent)
             Page.ABOUT -> open(Page.SETTINGS)
+            Page.DIAGNOSTICS -> open(diagnosticsParent)
             else -> open(Page.HOME)
         }
     }
@@ -236,6 +254,7 @@ class MainActivity : Activity() {
         serversContent = null
         logRows = null
         renderedLog = null
+        refreshDiagnostics = null
         root.removeAllViews()
         val state = profiles.read()
         val status = TunnelService.status
@@ -245,7 +264,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), 0, dp(12), 0)
         }
-        if (page in listOf(Page.PROFILES, Page.SERVERS, Page.APPS, Page.LOGS, Page.ABOUT)) {
+        if (page != Page.HOME && page != Page.PRIVACY && page != Page.SETTINGS) {
             header.addView(iconAction(R.drawable.native_back_arrow, "Назад", ::onBackPressed), fixed(48, 48))
         }
         if (page == Page.HOME) {
@@ -258,7 +277,7 @@ class MainActivity : Activity() {
         if (page == Page.HOME) {
             val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
             header.addView(label("$version dev", 12, palette.muted))
-            header.addView(iconAction(R.drawable.home_health, "Диагностика", ::showLog), fixed(48, 48))
+            header.addView(iconAction(R.drawable.home_health, "Диагностика", ::openDiagnostics), fixed(48, 48))
         }
         if (page == Page.SERVERS) {
             header.addView(iconAction(R.drawable.native_outbound_sort, "Сортировка", ::serverSortDialog), fixed(48, 48))
@@ -300,6 +319,8 @@ class MainActivity : Activity() {
             Page.PROFILES -> showProfiles(content, state.entries, state.selectedId, state.subscriptions, editable)
             Page.SERVERS, Page.APPS, Page.LOGS -> Unit
             Page.ABOUT -> showAbout(content)
+            Page.DIAGNOSTICS -> showDiagnostics(content, state.entries.firstOrNull { it.id == TunnelService.activeProfileId }
+                ?: state.selected, status, busy)
             Page.PRIVACY -> {
                 section(content, "Маршрутизация")
                 val routing = profiles.appRouting()
@@ -310,6 +331,8 @@ class MainActivity : Activity() {
             Page.SETTINGS -> {
                 section(content, "Приложение")
                 content.addView(settingRow(R.drawable.native_settings, "Оформление", themeLabels[display.getInt("theme", 0)], true, ::themeDialog))
+                gap(content, 8)
+                content.addView(settingRow(R.drawable.home_health, "Диагностика", "VPN, сеть и проверка сервера", true, ::openDiagnostics))
                 gap(content, 8)
                 content.addView(settingRow(R.drawable.settings_description, "Журнал подключения", "Состояние и ошибки VPN", true, ::showLog))
                 gap(content, 8)
@@ -390,7 +413,7 @@ class MainActivity : Activity() {
             if (status == ConnectionStatus.FAILED) palette.error else palette.muted).centered())
         gap(content, 8)
         if (ready || status == ConnectionStatus.FAILED) {
-            content.addView(button(if (ready) "Диагностика" else "Журнал подключения", true, ::showLog))
+            content.addView(button("Диагностика", true, ::openDiagnostics))
         }
         gap(content, 12)
         TrafficPanel(this, palette.accent, palette.surface, palette.text, palette.muted, palette.outline).also {
@@ -925,6 +948,69 @@ class MainActivity : Activity() {
             toast("Android не разрешил запуск VPN.")
         }
         render()
+    }
+
+    private fun openDiagnostics() {
+        diagnosticsParent = page
+        open(Page.DIAGNOSTICS)
+    }
+
+    private fun showDiagnostics(content: LinearLayout, profile: Profile?, status: ConnectionStatus, busy: Boolean) {
+        section(content, "Подключение")
+        val vpn = diagnosticCard(content, "Состояние VPN", statusText(status))
+        val network = diagnosticCard(content, "Сеть приложения", "")
+        val protocol = profile?.protocol?.label ?: "Профиль не выбран"
+        diagnosticCard(content, "Профиль", profile?.let { "${it.name} · $protocol" } ?: protocol)
+        val routing = profiles.appRouting()
+        val routingSummary = if (routing.mode == AppRoutingMode.ALL) routing.mode.title
+            else "${routing.mode.title} · ${routing.selection.size}"
+        diagnosticCard(content, "Маршрутизация приложений", routingSummary)
+        gap(content, 12)
+        section(content, "Проверка сервера")
+        val probe = diagnosticCard(content, "HTTPS-запрос через выбранный профиль", "")
+        content.addView(label("Запрос к ${ServerLatency.HOST} выполняется отдельно от текущего VPN.", 13, palette.muted))
+        val check = Button(this).apply {
+            isAllCaps = false
+            setTextColor(palette.accent)
+            setOnClickListener {
+                if (serverProbes.isTesting) serverProbes.cancel()
+                else profile?.let { serverProbes.start(listOf(it)) }
+            }
+        }
+        content.addView(check)
+        gap(content, 12)
+        content.addView(settingRow(R.drawable.settings_description, "Журнал подключения", "События и ошибки", true, ::showLog))
+        gap(content, 8)
+        content.addView(settingRow(R.drawable.native_more, "Поделиться отчётом", "Состояние и результат проверки", true) {
+            refreshDiagnostics?.invoke()
+            val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+            val summary = listOf("VetrOFF Client $version · Android ${Build.VERSION.RELEASE}",
+                "VPN · ${vpn.text}", "Сеть приложения · ${network.text}", "Протокол · $protocol",
+                "Маршрутизация · $routingSummary", "Проверка профиля · ${probe.text}").joinToString("\n")
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, summary), null))
+        })
+        refreshDiagnostics = {
+            network.text = ConnectionDiagnostics.network(this)
+            val result = profile?.let { serverProbes.results[it] }
+            probe.text = if (profile == null) "Выберите профиль" else ConnectionDiagnostics.probe(result)
+            check.text = if (serverProbes.isTesting) "Остановить проверку" else "Проверить сервер"
+            check.isEnabled = serverProbes.isTesting || (profile != null && !busy)
+        }
+        refreshDiagnostics?.invoke()
+    }
+
+    private fun diagnosticCard(content: LinearLayout, title: String, description: String): TextView {
+        val value = label(description, 15, palette.text)
+        content.addView(column().apply {
+            background = shape(palette.surface, 20)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            addView(label(title, 13, palette.muted, true))
+            gap(this, 4)
+            addView(value)
+        })
+        gap(content, 8)
+        return value
     }
 
     private fun showLog() {

@@ -49,6 +49,8 @@ internal class ServerProbeController(
                     return@submit
                 } catch (_: Exception) {
                     ServerProbeResult.Failed
+                } catch (_: LinkageError) {
+                    ServerProbeResult.Failed
                 }
                 post(current) {
                     values[profile] = result
