@@ -22,6 +22,7 @@ import app.vetroff.client.core.TrafficCounters
 import app.vetroff.client.core.TrafficSample
 import com.vetroff.androidtun.Androidtun
 import com.vetroff.androidtun.Session
+import java.util.concurrent.Future
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
@@ -30,6 +31,7 @@ class TunnelService : VpnService() {
     private val worker = ScheduledThreadPoolExecutor(1).apply {
         setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
         setContinueExistingPeriodicTasksAfterShutdownPolicy(false)
+        removeOnCancelPolicy = true
     }
     private var tun: ParcelFileDescriptor? = null
     private var session: Session? = null
@@ -37,6 +39,18 @@ class TunnelService : VpnService() {
     private var previousTraffic: TrafficCounters? = null
     @Volatile private var closing = false
     private lateinit var connectivity: ConnectivityManager
+    private var observingNetworks = false
+    private var pendingNetworkUpdate: Future<*>? = null
+
+    private val networkUpdate = Runnable {
+        try {
+            session?.takeIf { !closing && it.running() }?.notifyNetworkChange()
+        } catch (_: Exception) {
+            failTunnel("Ядро не смогло обработать смену сети")
+        } catch (_: LinkageError) {
+            failTunnel("Ядро недоступно при смене сети")
+        }
+    }
 
     private val networks = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = networkChanged()
@@ -49,12 +63,17 @@ class TunnelService : VpnService() {
             NotificationChannel(CHANNEL, "VPN", NotificationManager.IMPORTANCE_LOW),
         )
         connectivity = getSystemService(ConnectivityManager::class.java)
-        connectivity.registerNetworkCallback(
-            NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),
-            networks,
-            main,
-        )
+        try {
+            connectivity.registerNetworkCallback(
+                NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),
+                networks,
+                main,
+            )
+            observingNetworks = true
+        } catch (_: RuntimeException) {
+            TunnelLog.add("Android не разрешил отслеживать смену сети")
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -68,14 +87,32 @@ class TunnelService : VpnService() {
         val profile = ProfileStore(this).read().entries.firstOrNull { it.id == id }
         activeProfileId = profile?.id
         publish(ConnectionStatus.STARTING)
-        startForeground(NOTIFICATION_ID, notification("Запуск туннеля…"))
+        try {
+            startForeground(NOTIFICATION_ID, notification("Запуск туннеля…"))
+        } catch (_: RuntimeException) {
+            TunnelLog.add("Android не разрешил запустить службу VPN")
+            stopTunnel(ConnectionStatus.FAILED)
+            return START_NOT_STICKY
+        }
         worker.execute { startTunnel(profile) }
         return START_NOT_STICKY
     }
 
     private fun startTunnel(profile: Profile?) {
+        if (profile == null) {
+            failTunnel("Профиль VPN не найден")
+            return
+        }
         try {
-            check(profile != null && profile.protocol.accepts(profile.link) && prepare(this) == null)
+            if (closing) return
+            if (!profile.protocol.accepts(profile.link)) {
+                failTunnel("Профиль содержит неподдерживаемую конфигурацию")
+                return
+            }
+            if (prepare(this) != null) {
+                failTunnel("Нет разрешения Android на запуск VPN")
+                return
+            }
             val builder = Builder().setSession("VetrOFF").setMtu(MTU).setBlocking(false)
                 .addAddress("198.18.0.1", 30).addAddress("fd00:1822::1", 64)
                 .addRoute("0.0.0.0", 0).addRoute("::", 0).addDisallowedApplication(packageName)
@@ -88,9 +125,13 @@ class TunnelService : VpnService() {
             }
             if (profile.protocol == Protocol.NAIVE) builder.addDnsServer(SocksTunnel.NAIVE_DNS)
             else builder.addDnsServer(DNS4).addDnsServer(DNS6)
-            val descriptor = checkNotNull(builder.establish())
+            val descriptor = builder.establish()
+            if (descriptor == null) {
+                failTunnel("Android не создал VPN-интерфейс")
+                return
+            }
             tun = descriptor
-            check(!closing)
+            if (closing) return
             if (profile.protocol == Protocol.VETROFF) {
                 session = Androidtun.start(profile.link, descriptor.fd, MTU, DNS4, DNS6, false)
             } else {
@@ -105,16 +146,25 @@ class TunnelService : VpnService() {
                 }
             }
         } catch (_: Exception) {
-            main.post { stopTunnel(ConnectionStatus.FAILED) }
+            failTunnel("Не удалось запустить VPN-интерфейс или ядро ${profile.protocol.label}")
         } catch (_: LinkageError) {
-            main.post { stopTunnel(ConnectionStatus.FAILED) }
+            failTunnel("Не удалось загрузить ядро ${profile.protocol.label}")
         }
     }
 
     private fun checkSession() {
         if (closing) return
-        if (session?.running() == false || socks?.running() == false) {
-            main.post { stopTunnel(ConnectionStatus.FAILED) }
+        val running = try {
+            session?.running() ?: socks?.running() ?: false
+        } catch (_: Exception) {
+            failTunnel("Не удалось проверить состояние ядра")
+            return
+        } catch (_: LinkageError) {
+            failTunnel("Ядро недоступно при проверке состояния")
+            return
+        }
+        if (!running) {
+            failTunnel("Ядро завершило работу")
             return
         }
         val stats = runCatching { socks?.trafficCounters() }.getOrNull()
@@ -127,11 +177,15 @@ class TunnelService : VpnService() {
 
     private fun networkChanged() {
         if (closing) return
-        worker.execute {
-            try {
-                session?.takeIf { !closing && it.running() }?.notifyNetworkChange()
-            } catch (_: Exception) {
-                main.post { stopTunnel(ConnectionStatus.FAILED) }
+        pendingNetworkUpdate?.cancel(false)
+        pendingNetworkUpdate = worker.submit(networkUpdate)
+    }
+
+    private fun failTunnel(reason: String) {
+        main.post {
+            if (!closing) {
+                TunnelLog.add(reason)
+                stopTunnel(ConnectionStatus.FAILED)
             }
         }
     }
@@ -139,6 +193,7 @@ class TunnelService : VpnService() {
     private fun stopTunnel(finalStatus: ConnectionStatus) {
         if (closing) return
         closing = true
+        pendingNetworkUpdate?.cancel(false)
         publish(ConnectionStatus.STOPPING)
         worker.execute {
             closeTunnel()
@@ -165,9 +220,10 @@ class TunnelService : VpnService() {
     }
 
     override fun onDestroy() {
-        connectivity.unregisterNetworkCallback(networks)
+        if (observingNetworks) runCatching { connectivity.unregisterNetworkCallback(networks) }
         if (!closing) {
             closing = true
+            pendingNetworkUpdate?.cancel(false)
             worker.execute(::closeTunnel)
             worker.shutdown()
             publish(ConnectionStatus.IDLE)
@@ -187,7 +243,7 @@ class TunnelService : VpnService() {
             ConnectionStatus.STARTING -> "Запуск VPN"
             ConnectionStatus.READY -> "Локальный TUN запущен"
             ConnectionStatus.STOPPING -> "Закрытие VPN"
-            ConnectionStatus.FAILED -> "Ошибка запуска или остановка ядра"
+            ConnectionStatus.FAILED -> "VPN отключён из-за ошибки"
         })
         sendBroadcast(Intent(STATE_CHANGED).setPackage(packageName))
     }

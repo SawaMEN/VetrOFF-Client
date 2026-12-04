@@ -839,7 +839,7 @@ class MainActivity : Activity() {
         ConnectionStatus.STARTING -> "Подключение…"
         ConnectionStatus.READY -> "Туннель запущен"
         ConnectionStatus.STOPPING -> "Отключение…"
-        ConnectionStatus.FAILED -> "Не удалось запустить VPN"
+        ConnectionStatus.FAILED -> "VPN отключён из-за ошибки"
     }
 
     private fun hint(protocol: Protocol): String = when (protocol) {
