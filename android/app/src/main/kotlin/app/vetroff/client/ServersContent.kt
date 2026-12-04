@@ -37,6 +37,7 @@ internal class ServersContent(
     private val probes: ServerProbeController,
     private val onSearch: (String) -> Unit,
     private val onSelect: (Profile) -> Unit,
+    private val onDetails: (Profile) -> Unit,
 ) : LinearLayout(context) {
     private var listed = emptyList<Profile>()
     private val adapter = object : BaseAdapter() {
@@ -161,6 +162,12 @@ internal class ServersContent(
             isFocusable = !probes.isTesting
             if (!probes.isTesting) setOnClickListener { probes.start(listOf(profile)) }
             else alpha = .45f
+        }, LayoutParams(dp(48), dp(48)))
+        addView(icon(R.drawable.native_info, muted).apply {
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            contentDescription = "Сведения о профиле. ${profile.name}"
+            isFocusable = true
+            setOnClickListener { onDetails(profile) }
         }, LayoutParams(dp(48), dp(48)))
     }
 

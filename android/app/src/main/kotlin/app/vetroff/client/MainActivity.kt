@@ -67,6 +67,7 @@ class MainActivity : Activity() {
         PRIVACY("Приватность", R.drawable.native_shield),
         SETTINGS("Настройки", R.drawable.native_settings),
         PROFILES("Профили", R.drawable.settings_view_list),
+        PROFILE_DETAILS("Сведения о профиле", R.drawable.native_info),
         SERVERS("Серверы", R.drawable.native_flash),
         APPS("Приложения", R.drawable.settings_layers),
         LOGS("Журнал подключения", R.drawable.settings_description),
@@ -91,6 +92,9 @@ class MainActivity : Activity() {
     private var logParent = Page.HOME
     private var diagnosticsParent = Page.HOME
     private var profilesParent = Page.HOME
+    private var detailsProfileId: String? = null
+    private var detailsParent = Page.PROFILES
+    private var refreshProfileDetails: (() -> Unit)? = null
     private var refreshDiagnostics: (() -> Unit)? = null
     private var frozenLog: List<TunnelLog.Entry>? = null
     private var logRows: LinearLayout? = null
@@ -101,6 +105,7 @@ class MainActivity : Activity() {
         ServerProbeController(this) {
             serversContent?.refresh()
             refreshDiagnostics?.invoke()
+            refreshProfileDetails?.invoke()
         }
     }
     private val displayUpdates = Handler(Looper.getMainLooper())
@@ -164,6 +169,9 @@ class MainActivity : Activity() {
             Page.SETTINGS else Page.HOME
         profilesParent = if (savedInstanceState?.getString("profilesParent") == Page.SETTINGS.name)
             Page.SETTINGS else Page.HOME
+        detailsProfileId = savedInstanceState?.getString("detailsProfileId")
+        detailsParent = if (savedInstanceState?.getString("detailsParent") == Page.SERVERS.name)
+            Page.SERVERS else Page.PROFILES
         savedInstanceState?.getString("routingMode")?.let { mode ->
             routingDraft = AppRouting(AppRoutingMode.valueOf(mode),
                 savedInstanceState.getStringArrayList("routingInclude").orEmpty().toSet(),
@@ -241,6 +249,8 @@ class MainActivity : Activity() {
         outState.putString("logParent", logParent.name)
         outState.putString("diagnosticsParent", diagnosticsParent.name)
         outState.putString("profilesParent", profilesParent.name)
+        outState.putString("detailsProfileId", detailsProfileId)
+        outState.putString("detailsParent", detailsParent.name)
         routingDraft?.let {
             outState.putString("routingMode", it.mode.name)
             outState.putStringArrayList("routingInclude", ArrayList(it.included))
@@ -257,6 +267,7 @@ class MainActivity : Activity() {
             Page.LOGS -> open(logParent)
             Page.ABOUT, Page.GENERAL, Page.TUNNEL, Page.DNS -> open(Page.SETTINGS)
             Page.PROFILES -> open(profilesParent)
+            Page.PROFILE_DETAILS -> open(detailsParent)
             Page.DIAGNOSTICS -> open(diagnosticsParent)
             else -> open(Page.HOME)
         }
@@ -264,7 +275,8 @@ class MainActivity : Activity() {
 
     private fun open(destination: Page) {
         if (page == Page.APPS && destination != Page.APPS) routingDraft = null
-        if (destination == Page.PROFILES && page != Page.PROFILES) profilesParent = page
+        if (destination == Page.PROFILES && page != Page.PROFILES && page != Page.PROFILE_DETAILS) profilesParent = page
+        if (destination != Page.PROFILE_DETAILS) detailsProfileId = null
         page = destination
         render()
     }
@@ -275,6 +287,7 @@ class MainActivity : Activity() {
         logRows = null
         renderedLog = null
         refreshDiagnostics = null
+        refreshProfileDetails = null
         root.removeAllViews()
         val state = profiles.read()
         val status = TunnelClient.status
@@ -320,7 +333,7 @@ class MainActivity : Activity() {
             val list = ServersContent(this, state, serverSearch, serverOrder(),
                 !busy && !loadingSubscription && !readingDocument, palette.surface, palette.accent,
                 palette.text, palette.muted, palette.outline, palette.error, serverProbes,
-                { serverSearch = it }, ::selectServer)
+                { serverSearch = it }, ::selectServer, ::openProfileDetails)
             serversContent = list
             list.setPadding(dp(20), dp(12), dp(20), dp(12))
             root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -336,6 +349,7 @@ class MainActivity : Activity() {
         when (page) {
             Page.HOME -> home(content, state.selected, status, busy, editable)
             Page.PROFILES -> showProfiles(content, state.entries, state.selectedId, state.subscriptions, editable)
+            Page.PROFILE_DETAILS -> showProfileDetails(content, state, status, busy, editable)
             Page.SERVERS, Page.APPS, Page.LOGS -> Unit
             Page.ABOUT -> showAbout(content)
             Page.DIAGNOSTICS -> showDiagnostics(content, state.entries.firstOrNull { it.id == TunnelClient.activeProfileId }
@@ -461,20 +475,8 @@ class MainActivity : Activity() {
                              subscriptions: List<Subscription>, editable: Boolean) {
         for (profile in entries) {
             val selected = profile.id == selectedId
-            val tile = row(profile.name, profile.protocol.label + if (selected) " · Выбран" else "", editable) {
-                update { it.copy(selectedId = profile.id) }
-                open(Page.HOME)
-            }
-            if (editable && profile.subscription.isEmpty()) tile.setOnLongClickListener {
-                AlertDialog.Builder(this).setTitle(profile.name)
-                    .setItems(arrayOf("Редактировать", "Удалить")) { _, choice ->
-                        if (choice == 0) profileDialog(profile) else confirm("Удалить профиль?", profile.name) {
-                            update { it.delete(profile.id) }
-                        }
-                    }.show()
-                true
-            }
-            content.addView(tile)
+            content.addView(settingRow(R.drawable.settings_view_list, profile.name,
+                profile.protocol.label + if (selected) " · Выбран" else "", true) { openProfileDetails(profile) })
             gap(content, 8)
         }
         if (entries.isEmpty()) content.addView(button("Добавить профиль", editable, ::addMenu))
@@ -487,6 +489,79 @@ class MainActivity : Activity() {
             gap(content, 8)
         }
         content.addView(button(if (loadingSubscription) "Загрузка…" else "Добавить подписку", editable) { subscriptionDialog() })
+    }
+
+    private fun openProfileDetails(profile: Profile) {
+        detailsProfileId = profile.id
+        detailsParent = page
+        open(Page.PROFILE_DETAILS)
+    }
+
+    private fun showProfileDetails(content: LinearLayout, state: Profiles, status: ConnectionStatus,
+                                   busy: Boolean, editable: Boolean) {
+        val profile = state.entries.firstOrNull { it.id == detailsProfileId }
+        if (profile == null) {
+            content.addView(label("Профиль больше недоступен.", 16, palette.muted))
+            return
+        }
+        val subscription = state.subscriptions.firstOrNull { it.id == profile.subscription }
+        val selected = state.selectedId == profile.id
+        val active = TunnelClient.activeProfileId == profile.id && status.isActive
+        val profileState = when {
+            profile.removedFromSubscription -> "Удалён из подписки · до отключения"
+            active -> statusText(status)
+            selected -> "Выбран"
+            else -> "Не выбран"
+        }
+        diagnosticCard(content, "Профиль", profile.name)
+        diagnosticCard(content, "Протокол", profile.protocol.label)
+        diagnosticCard(content, "Состояние", profileState)
+        if (subscription == null) {
+            diagnosticCard(content, "Источник", "Локальный профиль")
+        } else {
+            content.addView(settingRow(R.drawable.native_arrow_down, subscription.name,
+                subscriptionSummary(subscription), !loadingSubscription) {
+                subscriptionActions(subscription, editable)
+            })
+            gap(content, 8)
+        }
+        val measurement = diagnosticCard(content, "Проверка сервера", "")
+        val check = Button(this).apply {
+            isAllCaps = false
+            setTextColor(palette.accent)
+            setOnClickListener {
+                if (serverProbes.total == 1 && serverProbes.results[profile] == ServerProbeResult.Running) {
+                    serverProbes.cancel()
+                } else {
+                    serverProbes.start(listOf(profile))
+                }
+            }
+        }
+        content.addView(check)
+        refreshProfileDetails = {
+            val result = serverProbes.results[profile]
+            val canCancel = serverProbes.isTesting && serverProbes.total == 1 && result == ServerProbeResult.Running
+            measurement.text = ConnectionDiagnostics.probe(result)
+            check.text = if (canCancel) "Остановить проверку" else "Проверить сервер"
+            check.isEnabled = canCancel || (!busy && !serverProbes.isTesting && !profile.removedFromSubscription)
+        }
+        refreshProfileDetails?.invoke()
+        if (!selected && !profile.removedFromSubscription) {
+            content.addView(button(if (status == ConnectionStatus.READY) "Переподключиться к профилю" else "Выбрать профиль",
+                !busy && !loadingSubscription && !readingDocument) { selectServer(profile) })
+        }
+        if (profile.subscription.isEmpty()) {
+            gap(content, 12)
+            content.addView(button("Редактировать", editable) { profileDialog(profile) })
+            content.addView(button("Удалить профиль", editable) {
+                confirm("Удалить профиль?", profile.name) {
+                    if (!TunnelClient.status.isActive && !launching) {
+                        update { it.delete(profile.id) }
+                        open(detailsParent)
+                    }
+                }
+            })
+        }
     }
 
     private fun navigation(): View = LinearLayout(this).apply {
@@ -524,18 +599,14 @@ class MainActivity : Activity() {
     }
 
     private fun selectServer(profile: Profile) {
-        if (profiles.read().selectedId == profile.id) return
+        val state = profiles.read()
+        if (state.selectedId == profile.id || state.entries.none { it.id == profile.id && !it.removedFromSubscription }) return
         when (TunnelClient.status) {
             ConnectionStatus.IDLE, ConnectionStatus.FAILED -> update { it.copy(selectedId = profile.id) }
             ConnectionStatus.READY -> confirm("Переподключиться?", "VPN на короткое время отключится. Новый сервер: ${profile.name}", "Переподключиться") {
                 if (TunnelClient.status != ConnectionStatus.READY || pendingServerSwitch != null) return@confirm
                 pendingServerSwitch = profile.id
-                try {
-                    startService(Intent(this, TunnelService::class.java).setAction(TunnelService.STOP))
-                } catch (_: IllegalStateException) {
-                    pendingServerSwitch = null
-                    toast("Не удалось остановить VPN.")
-                }
+                if (!requestStop()) pendingServerSwitch = null
                 render()
             }
             else -> Unit
@@ -547,7 +618,7 @@ class MainActivity : Activity() {
         if (TunnelClient.status.isActive) return false
         pendingServerSwitch = null
         if (TunnelClient.status != ConnectionStatus.IDLE) return false
-        if (profiles.read().entries.none { it.id == next }) return false
+        if (profiles.read().entries.none { it.id == next && !it.removedFromSubscription }) return false
         update { it.copy(selectedId = next) }
         requestVpn(next)
         return true
@@ -741,8 +812,17 @@ class MainActivity : Activity() {
                 false
             } else {
                 val title = name.text.toString().trim().ifEmpty { protocol.label }
-                update { it.save(profile?.id, title, protocol, address) }
-                true
+                if (profile != null && (TunnelClient.status.isActive || launching ||
+                        profile !in profiles.read().entries)) {
+                    name.error = "Профиль изменился или VPN уже запущен."
+                    false
+                } else {
+                    update {
+                        if (profile == null) it.save(null, title, protocol, address)
+                        else it.editManualProfile(profile, title, protocol, address)
+                    }
+                    true
+                }
             }
         }
         dialog.show()
@@ -1015,14 +1095,16 @@ class MainActivity : Activity() {
         if (permission == null) startTunnel() else startActivityForResult(permission, VPN_PERMISSION)
     }
 
-    private fun requestStop() {
+    private fun requestStop(): Boolean {
         try {
             startService(Intent(this, TunnelService::class.java).setAction(TunnelService.STOP))
+            return true
         } catch (_: IllegalStateException) {
             toast("Android не принял запрос на отключение VPN.")
         } catch (_: SecurityException) {
             toast("Android не разрешил отключить VPN.")
         }
+        return false
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

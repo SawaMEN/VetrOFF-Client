@@ -37,6 +37,12 @@ data class Profiles(
 
     fun delete(id: String): Profiles = withSelection(entries.filterNot { it.id == id })
 
+    fun editManualProfile(original: Profile, name: String, protocol: Protocol, link: String): Profiles {
+        if (original.subscription.isNotEmpty() || original !in entries) return this
+        val edited = original.copy(name = name, protocol = protocol, link = link)
+        return copy(entries = entries.map { if (it.id == edited.id) edited else it })
+    }
+
     fun importEntries(imported: List<SubscriptionImport.Entry>): Profiles {
         val seen = entries.mapTo(mutableSetOf()) { it.link }
         return withSelection(entries + imported.filter { seen.add(it.link) }.map {
