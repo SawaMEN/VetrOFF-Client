@@ -68,10 +68,10 @@ internal class SocksTunnel private constructor(private val directory: Path) : Au
     companion object {
         const val NAIVE_DNS = "198.18.0.2"
 
-        fun prepare(context: Context, profile: Profile, cancelled: () -> Boolean): SocksTunnel {
+        fun prepare(context: Context, profile: Profile, onStarted: (Process) -> Unit, cancelled: () -> Boolean): SocksTunnel {
             val tunnel = SocksTunnel(Files.createTempDirectory(context.cacheDir.toPath(), "tunnel-"))
             try {
-                tunnel.core = SocksProcess.start(context, profile, cancelled)
+                tunnel.core = SocksProcess.start(context, profile, onStarted, cancelled)
                 return tunnel
             } catch (failure: Exception) {
                 runCatching { tunnel.close() }.exceptionOrNull()?.let(failure::addSuppressed)

@@ -11,6 +11,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
@@ -46,6 +47,8 @@ class TunnelService : VpnService() {
     private var ownsTunnel = false
     private var destroyed = false
     private var stoppedStatus: ConnectionStatus? = null
+    @Volatile private var childProcess: Process? = null
+    private val stopDeadline = Runnable(::forceStop)
 
     private val networkUpdate = Runnable {
         try {
@@ -92,8 +95,11 @@ class TunnelService : VpnService() {
             return START_NOT_STICKY
         }
         ownsTunnel = true
-        val id = intent.getStringExtra(PROFILE)
-        val profile = ProfileStore(this).read().entries.firstOrNull { it.id == id }
+        val profile = intent.getStringExtra(PROFILE)?.let { id ->
+            val protocol = Protocol.entries.firstOrNull { it.name == intent.getStringExtra("protocol") }
+            val link = intent.getStringExtra("link")
+            if (protocol != null && link != null) Profile(id, "", protocol, link) else null
+        }
         activeProfileId = profile?.id
         publish(ConnectionStatus.STARTING)
         try {
@@ -103,11 +109,11 @@ class TunnelService : VpnService() {
             stopTunnel(ConnectionStatus.FAILED)
             return START_NOT_STICKY
         }
-        startup = worker.submit { startTunnel(profile) }
+        startup = worker.submit { startTunnel(profile, intent) }
         return START_NOT_STICKY
     }
 
-    private fun startTunnel(profile: Profile?) {
+    private fun startTunnel(profile: Profile?, request: Intent) {
         if (profile == null) {
             failTunnel("Профиль VPN не найден")
             return
@@ -122,16 +128,19 @@ class TunnelService : VpnService() {
                 failTunnel("Нет разрешения Android на запуск VPN")
                 return
             }
-            val settings = TunnelSettingsStore(this).read()
+            val defaults = TunnelSettings.DEFAULT
+            val settings = TunnelSettings(request.getIntExtra("mtu", defaults.mtu),
+                request.getStringExtra("dns4") ?: defaults.dns4, request.getStringExtra("dns6") ?: defaults.dns6)
             val builder = Builder().setSession("VetrOFF").setMtu(settings.mtu).setBlocking(false)
                 .addAddress("198.18.0.1", 30).addAddress("fd00:1822::1", 64)
                 .addRoute("0.0.0.0", 0).addRoute("::", 0)
-            if (!configureAppRouting(builder)) {
+            if (!configureAppRouting(builder, request.getBooleanExtra("include", false),
+                    request.getStringArrayListExtra("apps").orEmpty())) {
                 failTunnel("Для режима «Только выбранные через VPN» нет установленных приложений")
                 return
             }
             if (profile.protocol != Protocol.VETROFF) {
-                socks = SocksTunnel.prepare(this, profile) { closing }
+                socks = SocksTunnel.prepare(this, profile, { childProcess = it }) { closing }
             }
             if (closing) return
             if (profile.protocol == Protocol.NAIVE) builder.addDnsServer(SocksTunnel.NAIVE_DNS)
@@ -166,12 +175,10 @@ class TunnelService : VpnService() {
         }
     }
 
-    private fun configureAppRouting(builder: Builder): Boolean {
-        val routing = ProfileStore(this).appRouting()
-        val include = routing.mode == AppRoutingMode.INCLUDE
+    private fun configureAppRouting(builder: Builder, include: Boolean, apps: List<String>): Boolean {
         if (!include) builder.addDisallowedApplication(packageName)
         var added = false
-        for (app in routing.selection - packageName) {
+        for (app in apps - packageName) {
             try {
                 if (include) builder.addAllowedApplication(app) else builder.addDisallowedApplication(app)
                 added = true
@@ -228,10 +235,16 @@ class TunnelService : VpnService() {
         monitor?.cancel(false)
         pendingNetworkUpdate?.cancel(false)
         if (ownsTunnel) publish(ConnectionStatus.STOPPING)
+        main.postDelayed(stopDeadline, STOP_TIMEOUT_MS)
         worker.execute {
             val cleaned = closeTunnel()
             main.post {
-                stoppedStatus = if (cleaned) finalStatus else ConnectionStatus.FAILED
+                main.removeCallbacks(stopDeadline)
+                if (!cleaned) {
+                    forceStop()
+                    return@post
+                }
+                stoppedStatus = finalStatus
                 if (destroyed) {
                     if (ownsTunnel) publish(checkNotNull(stoppedStatus))
                 } else {
@@ -243,6 +256,13 @@ class TunnelService : VpnService() {
         worker.shutdown()
     }
 
+    private fun forceStop() {
+        // Only the :vpn process exits. Android closes its remaining native descriptors.
+        runCatching { childProcess?.destroyForcibly() }
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }
+
     private fun closeTunnel(): Boolean {
         // The Go session owns a duplicate. The SOCKS bridge borrows the original fd.
         val socksClosed = runCatching { socks?.close() }.isSuccess
@@ -251,6 +271,7 @@ class TunnelService : VpnService() {
         session = null
         socks = null
         tun = null
+        if (socksClosed) childProcess = null
         if (!socksClosed || !deviceClosed || !sessionClosed) {
             TunnelLog.add("Ядро или интерфейс VPN не подтвердили остановку", TunnelLog.Level.ERROR)
             return false
@@ -274,10 +295,9 @@ class TunnelService : VpnService() {
     private fun publish(value: ConnectionStatus) {
         if (value != ConnectionStatus.READY) traffic = null
         status = value
-        if (!value.isActive) {
-            activeProfileId = null
-            runCatching { ProfileStore(this).update { it.pruneRemovedProfiles() } }
-        }
+        if (!value.isActive) activeProfileId = null
+        handled = true
+        revision++
         val event = when (value) {
             ConnectionStatus.IDLE -> "Туннель закрыт"
             ConnectionStatus.STARTING -> "Запуск VPN"
@@ -308,8 +328,26 @@ class TunnelService : VpnService() {
             private set
         @Volatile var status = ConnectionStatus.IDLE
             private set
+        @Volatile private var handled = false
+        @Volatile private var revision = 0L
+        private val processStartedAt = SystemClock.elapsedRealtimeNanos()
+
+        internal fun snapshot() = Bundle().apply {
+            putString("status", status.name)
+            putString("profile", activeProfileId)
+            putBoolean("handled", handled)
+            putLong("revision", revision)
+            putLong("process", processStartedAt)
+            traffic?.let {
+                putLong("rx", it.receivedBytes)
+                putLong("tx", it.sentBytes)
+                putLong("rx_rate", it.receivedPerSecond ?: -1)
+                putLong("tx_rate", it.sentPerSecond ?: -1)
+            }
+        }
 
         private const val CHANNEL = "tunnel"
         private const val NOTIFICATION_ID = 1
+        private const val STOP_TIMEOUT_MS = 8000L
     }
 }

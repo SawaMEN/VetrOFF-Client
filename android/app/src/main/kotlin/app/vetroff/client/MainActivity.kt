@@ -52,6 +52,7 @@ import app.vetroff.client.core.Profiles
 import app.vetroff.client.core.Protocol
 import app.vetroff.client.core.ServerOrder
 import app.vetroff.client.core.ServerLatency
+import app.vetroff.client.core.ServerProbeResult
 import app.vetroff.client.core.Subscription
 import app.vetroff.client.core.SubscriptionImport
 import org.json.JSONException
@@ -106,7 +107,8 @@ class MainActivity : Activity() {
     private val scheduleSubscriptions = Runnable { SubscriptionUpdates.reconcile(this) }
     private val updateTraffic = object : Runnable {
         override fun run() {
-            trafficPanel?.bind(TunnelService.traffic.takeIf { TunnelService.status == ConnectionStatus.READY })
+            if (launching || TunnelClient.status.isActive) syncTunnel()
+            trafficPanel?.bind(TunnelClient.traffic.takeIf { TunnelClient.status == ConnectionStatus.READY })
             refreshLog()
             refreshDiagnostics?.invoke()
             displayUpdates.postDelayed(this, 1000)
@@ -115,6 +117,7 @@ class MainActivity : Activity() {
     private var page = Page.HOME
     private var pendingProfile: String? = null
     private var launching = false
+    private var renderedVpnStatus = ConnectionStatus.IDLE
     private var loadingSubscription = false
     private var readingDocument = false
     private val worker = Executors.newSingleThreadExecutor()
@@ -126,8 +129,7 @@ class MainActivity : Activity() {
                 serversContent?.replaceProfiles(profiles.read()) ?: render()
                 return
             }
-            launching = false
-            if (!completeServerSwitch()) render()
+            syncTunnel()
         }
     }
 
@@ -193,13 +195,22 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         launching = false
-        if (!TunnelService.status.isActive) runCatching { profiles.update { it.pruneRemovedProfiles() } }
         val filter = IntentFilter(TunnelService.STATE_CHANGED).apply { addAction(SubscriptionUpdates.PROFILES_CHANGED) }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(events, filter, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(events, filter)
+        TunnelClient.refresh(this)
+        if (!TunnelClient.status.isActive) runCatching { profiles.update { it.pruneRemovedProfiles() } }
         if (!completeServerSwitch()) render()
         displayUpdates.post(scheduleSubscriptions)
         displayUpdates.post(updateTraffic)
+    }
+
+    private fun syncTunnel() {
+        val changed = TunnelClient.refresh(this)
+        if (!changed && renderedVpnStatus == TunnelClient.status) return
+        launching = false
+        if (!TunnelClient.status.isActive) runCatching { profiles.update { it.pruneRemovedProfiles() } }
+        if (!completeServerSwitch()) render()
     }
 
     override fun onStop() {
@@ -266,7 +277,8 @@ class MainActivity : Activity() {
         refreshDiagnostics = null
         root.removeAllViews()
         val state = profiles.read()
-        val status = TunnelService.status
+        val status = TunnelClient.status
+        renderedVpnStatus = status
         val busy = launching || status.isBusy || pendingServerSwitch != null
         val editable = !busy && !status.isActive && !loadingSubscription && !readingDocument
         val header = LinearLayout(this).apply {
@@ -326,7 +338,7 @@ class MainActivity : Activity() {
             Page.PROFILES -> showProfiles(content, state.entries, state.selectedId, state.subscriptions, editable)
             Page.SERVERS, Page.APPS, Page.LOGS -> Unit
             Page.ABOUT -> showAbout(content)
-            Page.DIAGNOSTICS -> showDiagnostics(content, state.entries.firstOrNull { it.id == TunnelService.activeProfileId }
+            Page.DIAGNOSTICS -> showDiagnostics(content, state.entries.firstOrNull { it.id == TunnelClient.activeProfileId }
                 ?: state.selected, status, busy)
             Page.TUNNEL, Page.DNS -> showTunnelSettings(content, editable)
             Page.GENERAL -> showGeneralSettings(content)
@@ -358,6 +370,7 @@ class MainActivity : Activity() {
             gap(content, 20)
             content.addView(label("Добавьте профиль, чтобы подключиться", 19, palette.text, true).centered())
             gap(content, 12)
+            content.addView(button("Добавить профиль", editable, ::addMenu))
             return
         }
         content.addView(LinearLayout(this).apply {
@@ -372,9 +385,7 @@ class MainActivity : Activity() {
             setOnClickListener { open(Page.PROFILES) }
             isFocusable = true
         })
-        gap(content, 8)
-        content.addView(row("Серверы", "Выбор сервера и проверка задержки", true) { open(Page.SERVERS) })
-        gap(content, 24)
+        gap(content, 36)
         val ready = status == ConnectionStatus.READY
         val starting = launching || status == ConnectionStatus.STARTING
         val canStop = pendingServerSwitch == null && (ready || starting)
@@ -410,17 +421,40 @@ class MainActivity : Activity() {
                 else selected?.let { requestVpn(it.id) }
             }
         }
-        content.addView(power, fixed(176, 176).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        val available = (resources.configuration.screenWidthDp - 88).coerceAtLeast(100)
+        val powerSize = (176 * resources.configuration.fontScale.coerceIn(1f, 1.6f)).roundToInt().coerceAtMost(available)
+        content.addView(power, fixed(powerSize, powerSize).apply { gravity = Gravity.CENTER_HORIZONTAL })
         gap(content, 16)
         content.addView(label(statusText(status), 15,
             if (status == ConnectionStatus.FAILED) palette.error else palette.muted).centered())
         gap(content, 8)
+        val health = when (status) {
+            ConnectionStatus.READY -> "Проверка соединения"
+            ConnectionStatus.IDLE -> "VPN остановлен"
+            else -> "Диагностика"
+        }
+        content.addView(button(health, true, ::openDiagnostics))
         gap(content, 12)
+        if (selected != null) {
+            val result = serverProbes.results[selected]
+            val delay = if (result is ServerProbeResult.Success) " · ${result.millis} мс" else ""
+            content.addView(settingRow(R.drawable.native_flash, "Серверы", selected.name + delay, true) { open(Page.SERVERS) })
+            gap(content, 12)
+        }
         TrafficPanel(this, palette.accent, palette.surface, palette.text, palette.muted, palette.outline).also {
             trafficPanel = it
-            it.bind(TunnelService.traffic.takeIf { ready })
+            it.bind(TunnelClient.traffic.takeIf { ready })
             content.addView(it)
         }
+        gap(content, 16)
+        content.addView(settingRow(R.drawable.home_tune, "Быстрые настройки", "", true, ::quickSettings))
+    }
+
+    private fun quickSettings() {
+        val destinations = listOf(Page.TUNNEL, Page.DNS, Page.APPS, Page.GENERAL)
+        AlertDialog.Builder(this).setTitle("Быстрые настройки")
+            .setItems(destinations.map { it.title }.toTypedArray()) { _, index -> open(destinations[index]) }
+            .setNegativeButton("Закрыть", null).show()
     }
 
     private fun showProfiles(content: LinearLayout, entries: List<Profile>, selectedId: String,
@@ -491,10 +525,10 @@ class MainActivity : Activity() {
 
     private fun selectServer(profile: Profile) {
         if (profiles.read().selectedId == profile.id) return
-        when (TunnelService.status) {
+        when (TunnelClient.status) {
             ConnectionStatus.IDLE, ConnectionStatus.FAILED -> update { it.copy(selectedId = profile.id) }
             ConnectionStatus.READY -> confirm("Переподключиться?", "VPN на короткое время отключится. Новый сервер: ${profile.name}", "Переподключиться") {
-                if (TunnelService.status != ConnectionStatus.READY || pendingServerSwitch != null) return@confirm
+                if (TunnelClient.status != ConnectionStatus.READY || pendingServerSwitch != null) return@confirm
                 pendingServerSwitch = profile.id
                 try {
                     startService(Intent(this, TunnelService::class.java).setAction(TunnelService.STOP))
@@ -510,9 +544,9 @@ class MainActivity : Activity() {
 
     private fun completeServerSwitch(): Boolean {
         val next = pendingServerSwitch ?: return false
-        if (TunnelService.status.isActive) return false
+        if (TunnelClient.status.isActive) return false
         pendingServerSwitch = null
-        if (TunnelService.status != ConnectionStatus.IDLE) return false
+        if (TunnelClient.status != ConnectionStatus.IDLE) return false
         if (profiles.read().entries.none { it.id == next }) return false
         update { it.copy(selectedId = next) }
         requestVpn(next)
@@ -610,7 +644,7 @@ class MainActivity : Activity() {
     }
 
     private fun restoreBackup(uri: Uri) {
-        if (TunnelService.status.isActive || launching || loadingSubscription) return
+        if (TunnelClient.status.isActive || launching || loadingSubscription) return
         runDocumentTask({
             ProfileBackup.decode(ProfileDocument.readText(contentResolver, uri, ProfileBackup.MAX_BYTES))
         }) { result ->
@@ -620,7 +654,7 @@ class MainActivity : Activity() {
             } else {
                 val counts = "Профилей: ${restored.entries.size}. Подписок: ${restored.subscriptions.size}."
                 confirm("Восстановить профили и подписки?", "$counts Текущие профили и подписки будут заменены.", "Восстановить") {
-                    if (TunnelService.status.isActive || launching || loadingSubscription) {
+                    if (TunnelClient.status.isActive || launching || loadingSubscription) {
                         toast("Остановите VPN и дождитесь завершения обновления подписок.")
                     } else {
                         update { restored }
@@ -654,7 +688,7 @@ class MainActivity : Activity() {
     }
 
     private fun importShared(intent: Intent?) {
-        if (intent == null || TunnelService.status.isActive || loadingSubscription || readingDocument) return
+        if (intent == null || TunnelClient.status.isActive || loadingSubscription || readingDocument) return
         val content = when (intent.action) {
             Intent.ACTION_SEND -> intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
             Intent.ACTION_VIEW -> intent.dataString
@@ -755,7 +789,7 @@ class MainActivity : Activity() {
                     })
                 }
                 2 -> confirm("Удалить подписку и её профили?", subscription.name) {
-                    if (!TunnelService.status.isActive) update { it.deleteSubscription(subscription.id) }
+                    if (!TunnelClient.status.isActive) update { it.deleteSubscription(subscription.id) }
                 }
             }
         }.show()
@@ -789,7 +823,7 @@ class MainActivity : Activity() {
                 loadingSubscription = false
                 val changed = runCatching {
                     profiles.update {
-                        it.refreshSubscription(requested, entries, time, TunnelService.activeProfileId, allowNew && current == null)
+                        it.refreshSubscription(requested, entries, time, TunnelClient.activeProfileId, allowNew && current == null)
                     }
                 }.getOrElse {
                     toast("Не удалось сохранить профили.")
@@ -867,7 +901,7 @@ class MainActivity : Activity() {
         }
         view.addView(results, LinearLayout.LayoutParams(-1, 0, 1f))
         val save = button("Сохранить", editable) {
-            if (TunnelService.status.isActive || launching) {
+            if (TunnelClient.status.isActive || launching) {
                 toast("Отключите VPN, чтобы изменить маршрутизацию.")
             } else {
                 profiles.setAppRouting(draft)
@@ -1005,8 +1039,9 @@ class MainActivity : Activity() {
     private fun startTunnel() {
         val id = pendingProfile ?: return
         pendingProfile = null
+        val profile = profiles.read().entries.firstOrNull { it.id == id } ?: return
         try {
-            startForegroundService(Intent(this, TunnelService::class.java).putExtra(TunnelService.PROFILE, id))
+            startForegroundService(TunnelClient.startIntent(this, profile))
             launching = true
         } catch (_: IllegalStateException) {
             toast("Android не разрешил запуск VPN.")
@@ -1088,12 +1123,12 @@ class MainActivity : Activity() {
         val paused = frozenLog != null
         header.addView(iconAction(if (paused) R.drawable.native_log_play else R.drawable.native_log_pause,
             if (paused) "Продолжить обновление" else "Приостановить обновление", {
-                frozenLog = if (paused) null else TunnelLog.snapshot()
+                frozenLog = if (paused) null else TunnelClient.logs(this)
                 render()
             }), fixed(42, 48))
         header.addView(iconAction(R.drawable.native_log_clear, "Очистить журнал", {
             confirm("Очистить журнал?", "Записи текущего сеанса будут удалены.", "Очистить") {
-                TunnelLog.clear()
+                TunnelClient.clearLogs(this)
                 if (frozenLog != null) frozenLog = emptyList()
                 refreshLog()
             }
@@ -1132,7 +1167,7 @@ class MainActivity : Activity() {
         refreshLog()
     }
 
-    private fun matchingLog(): List<TunnelLog.Entry> = (frozenLog ?: TunnelLog.snapshot()).filter {
+    private fun matchingLog(): List<TunnelLog.Entry> = (frozenLog ?: TunnelClient.logs(this)).filter {
         (logLevel == null || logLevel == it.level) && it.text().contains(logSearch.trim(), ignoreCase = true)
     }
 

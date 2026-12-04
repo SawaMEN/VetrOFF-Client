@@ -97,13 +97,15 @@ internal class SocksProcess private constructor(
     }
 
     companion object {
-        fun start(context: Context, profile: Profile, cancelled: () -> Boolean): SocksProcess {
+        fun start(context: Context, profile: Profile, onStarted: (Process) -> Unit = {},
+                  cancelled: () -> Boolean): SocksProcess {
             val port = ServerSocket(0, 1, InetAddress.getByName(HOST)).use { it.localPort }
             val process = SocksProcess(Files.createTempDirectory(context.cacheDir.toPath(), "socks-"),
                 port, UUID.randomUUID().toString())
             try {
                 val child = process.launch(context, profile)
                 process.child = child
+                onStarted(child)
                 child.outputStream.close()
                 process.waitForListener(child, port, process.password, cancelled)
                 return process

@@ -77,9 +77,10 @@ class SubscriptionRefreshJob : JobService() {
                 main.post {
                     if (running !== params || !SubscriptionUpdates.enabled(this)) return@post
                     runCatching {
+                        TunnelClient.refresh(this)
                         store.update {
-                            val current = if (TunnelService.activeProfileId == null) it.pruneRemovedProfiles() else it
-                            current.refreshSubscription(source, result, time, TunnelService.activeProfileId)
+                            val current = if (TunnelClient.activeProfileId == null) it.pruneRemovedProfiles() else it
+                            current.refreshSubscription(source, result, time, TunnelClient.activeProfileId)
                         }
                     }.onSuccess { changed ->
                         if (changed) sendBroadcast(Intent(SubscriptionUpdates.PROFILES_CHANGED).setPackage(packageName))
