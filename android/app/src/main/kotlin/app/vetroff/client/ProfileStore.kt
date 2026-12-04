@@ -1,44 +1,26 @@
 package app.vetroff.client
 
 import android.content.Context
-import app.vetroff.client.core.Profile
+import app.vetroff.client.core.ProfileJson
 import app.vetroff.client.core.Profiles
-import app.vetroff.client.core.Protocol
-import app.vetroff.client.core.Subscription
 import org.json.JSONArray
 import org.json.JSONException
-import org.json.JSONObject
 
 internal class ProfileStore(context: Context) {
     private val preferences = context.getSharedPreferences("profiles", Context.MODE_PRIVATE)
 
     fun read(): Profiles = Profiles(
-        entries = readList("items") { item ->
-            Profile(item.getString("id"), item.getString("name"), Protocol.stored(item.optString("protocol")),
-                item.getString("link"), item.optString("subscription"), item.optBoolean("removedFromSubscription"))
-        },
+        entries = readList("items") { ProfileJson.readProfiles(it) },
         selectedId = preferences.getString("selected", "").orEmpty(),
-        subscriptions = readList("subscriptions") { item ->
-            Subscription(item.getString("id"), item.getString("name"), item.getString("url"),
-                item.optLong("lastAttemptMillis"), item.optLong("lastSuccessMillis"), item.optBoolean("refreshFailed"),
-                item.optBoolean("autoRefresh", true))
-        },
+        subscriptions = readList("subscriptions", ProfileJson::readSubscriptions),
     )
 
     fun update(transform: (Profiles) -> Profiles): Boolean {
         val previous = read()
         val updated = transform(previous)
         if (updated == previous) return false
-        val profiles = JSONArray(updated.entries.map { profile ->
-            JSONObject().put("id", profile.id).put("name", profile.name)
-                .put("protocol", profile.protocol.name).put("link", profile.link)
-                .put("subscription", profile.subscription).put("removedFromSubscription", profile.removedFromSubscription)
-        })
-        val sources = JSONArray(updated.subscriptions.map {
-            JSONObject().put("id", it.id).put("name", it.name).put("url", it.url)
-                .put("lastAttemptMillis", it.lastAttemptMillis).put("lastSuccessMillis", it.lastSuccessMillis)
-                .put("refreshFailed", it.refreshFailed).put("autoRefresh", it.autoRefresh)
-        })
+        val profiles = ProfileJson.writeProfiles(updated.entries)
+        val sources = ProfileJson.writeSubscriptions(updated.subscriptions)
         preferences.edit().putString("items", profiles.toString()).putString("selected", updated.selectedId)
             .putString("subscriptions", sources.toString()).apply()
         return true
@@ -50,9 +32,8 @@ internal class ProfileStore(context: Context) {
         preferences.edit().putStringSet("bypassApps", packages.toSet()).apply()
     }
 
-    private fun <T> readList(key: String, decode: (JSONObject) -> T): List<T> = try {
-        val list = JSONArray(preferences.getString(key, "[]"))
-        List(list.length()) { decode(list.getJSONObject(it)) }
+    private fun <T> readList(key: String, decode: (JSONArray) -> List<T>): List<T> = try {
+        decode(JSONArray(preferences.getString(key, "[]")))
     } catch (_: JSONException) {
         emptyList()
     }

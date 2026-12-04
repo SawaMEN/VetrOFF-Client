@@ -3,6 +3,7 @@ package app.vetroff.client
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.ClipboardManager
 import android.content.Context
@@ -13,6 +14,7 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -37,12 +39,14 @@ import android.widget.Toast
 import android.text.format.DateFormat
 import app.vetroff.client.core.ConnectionStatus
 import app.vetroff.client.core.Profile
+import app.vetroff.client.core.ProfileBackup
 import app.vetroff.client.core.Profiles
 import app.vetroff.client.core.Protocol
 import app.vetroff.client.core.ServerOrder
 import app.vetroff.client.core.Subscription
 import app.vetroff.client.core.SubscriptionImport
 import org.json.JSONException
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
@@ -252,6 +256,8 @@ class MainActivity : Activity() {
                 content.addView(row("Автообновление подписок",
                     if (SubscriptionUpdates.enabled(this)) "Включено · примерно каждые 6 часов" else "Выключено",
                     true, ::subscriptionUpdatesDialog))
+                gap(content, 8)
+                content.addView(row("Резервная копия", "Профили и подписки", editable, ::backupMenu))
             }
         }
         if (page != Page.PROFILES && page != Page.SERVERS) root.addView(navigation())
@@ -478,18 +484,84 @@ class MainActivity : Activity() {
         startActivityForResult(pick, PROFILE_DOCUMENT)
     }
 
-    private fun importDocument(uri: android.net.Uri) {
+    private fun backupMenu() {
+        AlertDialog.Builder(this).setTitle("Резервная копия")
+            .setItems(arrayOf("Сохранить копию", "Восстановить из файла")) { _, choice ->
+                if (choice == 0) {
+                    confirm("Сохранить копию?", "Файл содержит ссылки, пароли профилей и подписок. Храните его в закрытом месте.", "Выбрать файл") {
+                        chooseBackupDocument(Intent.ACTION_CREATE_DOCUMENT, EXPORT_BACKUP_DOCUMENT)
+                    }
+                } else {
+                    chooseBackupDocument(Intent.ACTION_OPEN_DOCUMENT, RESTORE_BACKUP_DOCUMENT)
+                }
+            }.show()
+    }
+
+    private fun chooseBackupDocument(action: String, request: Int) {
+        val intent = Intent(action).addCategory(Intent.CATEGORY_OPENABLE)
+        if (action == Intent.ACTION_CREATE_DOCUMENT) {
+            intent.setType("application/json").putExtra(Intent.EXTRA_TITLE, "VetrOFF-profiles.json")
+        } else {
+            intent.setType("*/*")
+        }
+        try {
+            startActivityForResult(intent, request)
+        } catch (_: ActivityNotFoundException) {
+            toast("Android не нашёл приложение для выбора файла.")
+        }
+    }
+
+    private fun exportBackup(uri: Uri) {
+        val snapshot = profiles.read()
+        runDocumentTask({
+            val data = ProfileBackup.encode(snapshot)
+            contentResolver.openOutputStream(uri)?.use { it.write(data) }
+                ?: throw IOException("Could not write backup")
+        }) {
+            toast(if (it.isSuccess) "Копия сохранена." else "Не удалось сохранить копию.")
+        }
+    }
+
+    private fun restoreBackup(uri: Uri) {
+        if (TunnelService.status.isActive || launching || loadingSubscription) return
+        runDocumentTask({
+            ProfileBackup.decode(ProfileDocument.readText(contentResolver, uri, ProfileBackup.MAX_BYTES))
+        }) { result ->
+            val restored = result.getOrNull()
+            if (restored == null) {
+                toast("Не удалось прочитать резервную копию.")
+            } else {
+                val counts = "Профилей: ${restored.entries.size}. Подписок: ${restored.subscriptions.size}."
+                confirm("Восстановить профили и подписки?", "$counts Текущие профили и подписки будут заменены.", "Восстановить") {
+                    if (TunnelService.status.isActive || launching || loadingSubscription) {
+                        toast("Остановите VPN и дождитесь завершения обновления подписок.")
+                    } else {
+                        update { restored }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun importDocument(uri: Uri) {
+        runDocumentTask({ ProfileDocument.read(contentResolver, uri) }) { result ->
+            val value = result.getOrNull()
+            if (value.isNullOrBlank()) toast("Не удалось прочитать профиль или QR-код.")
+            else importText(value)
+        }
+    }
+
+    private fun <T> runDocumentTask(operation: () -> T, finished: (Result<T>) -> Unit) {
         if (readingDocument) return
         readingDocument = true
         render()
         worker.execute {
-            val value = runCatching { ProfileDocument.read(contentResolver, uri) }.getOrNull()
+            val result = runCatching(operation)
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread
                 readingDocument = false
                 render()
-                if (value.isNullOrBlank()) toast("Не удалось прочитать профиль или QR-код.")
-                else importText(value)
+                finished(result)
             }
         }
     }
@@ -684,6 +756,8 @@ class MainActivity : Activity() {
             VPN_PERMISSION -> if (resultCode == RESULT_OK) startTunnel() else pendingProfile = null
             PROFILE_DOCUMENT -> if (resultCode == RESULT_OK) data?.data?.let(::importDocument) else Unit
             SCAN_QR -> if (resultCode == RESULT_OK) data?.getStringExtra(QrScannerActivity.RESULT_QR)?.let(::importText) else Unit
+            EXPORT_BACKUP_DOCUMENT -> if (resultCode == RESULT_OK) data?.data?.let(::exportBackup) else Unit
+            RESTORE_BACKUP_DOCUMENT -> if (resultCode == RESULT_OK) data?.data?.let(::restoreBackup) else Unit
         }
     }
 
@@ -854,6 +928,8 @@ class MainActivity : Activity() {
         const val VPN_PERMISSION = 100
         const val PROFILE_DOCUMENT = 101
         const val SCAN_QR = 102
+        const val EXPORT_BACKUP_DOCUMENT = 103
+        const val RESTORE_BACKUP_DOCUMENT = 104
         val themeLabels = arrayOf("Системная", "Светлая", "Тёмная")
     }
 }

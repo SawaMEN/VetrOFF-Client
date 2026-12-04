@@ -33,18 +33,21 @@ internal object ProfileDocument {
                 image.recycle()
             }
         }
-        return resolver.openInputStream(uri)?.use { input ->
+        return readText(resolver, uri, MAX_BYTES)
+    }
+
+    fun readText(resolver: ContentResolver, uri: Uri, maxBytes: Int): String =
+        resolver.openInputStream(uri)?.use { input ->
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(8192)
             while (true) {
                 val count = input.read(buffer)
                 if (count < 0) break
-                if (output.size() + count > MAX_BYTES) throw IOException("Profile document too large")
+                if (output.size() + count > maxBytes) throw IOException("Profile document too large")
                 output.write(buffer, 0, count)
             }
             output.toByteArray().toString(Charsets.UTF_8)
         } ?: throw IOException("Could not read profile document")
-    }
 
     fun decodeQr(source: LuminanceSource): String? =
         decode(source) ?: decode(source.invert())
