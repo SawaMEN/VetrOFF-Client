@@ -107,11 +107,6 @@ class MainActivity : Activity() {
         }
         window.statusBarColor = palette.background
         window.navigationBarColor = palette.background
-        if (Build.VERSION.SDK_INT >= 30) {
-            val flags = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            window.insetsController?.setSystemBarsAppearance(if (dark) 0 else flags, flags)
-        }
         profiles = ProfileStore(this)
         page = Page.entries.firstOrNull { it.name == savedInstanceState?.getString("page") } ?: Page.HOME
         pendingProfile = savedInstanceState?.getString("pendingProfile")
@@ -129,6 +124,11 @@ class MainActivity : Activity() {
         }
         val frame = FrameLayout(this).apply { addView(root, FrameLayout.LayoutParams(-1, -1)) }
         setContentView(frame)
+        if (Build.VERSION.SDK_INT >= 30) {
+            val flags = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (dark) 0 else flags, flags)
+        }
         if (savedInstanceState == null && intent.action == Intent.ACTION_MAIN) {
             startupSplash = StartupSplash(this, frame).also { it.show() }
         }
