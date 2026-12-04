@@ -2,21 +2,22 @@ package app.vetroff.client.standalone
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.BroadcastReceiver
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.RectF
+import android.graphics.drawable.ColorDrawable
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
@@ -26,6 +27,7 @@ import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -44,17 +46,30 @@ import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
-    private enum class Page(val title: String, val icon: String) {
-        HOME("Главная", "⏻"), PRIVACY("Приватность", "◇"), SETTINGS("Настройки", "⚙"), PROFILES("Профили", "")
+    private enum class Page(val title: String, val icon: Int) {
+        HOME("Главная", R.drawable.native_power),
+        PRIVACY("Приватность", R.drawable.native_shield),
+        SETTINGS("Настройки", R.drawable.native_settings),
+        PROFILES("Профили", R.drawable.settings_view_list)
     }
 
     private lateinit var profiles: ProfileStore
     private lateinit var root: LinearLayout
     private lateinit var palette: Palette
+    private var startupSplash: StartupSplash? = null
+    private var trafficPanel: TrafficPanel? = null
+    private val displayUpdates = Handler(Looper.getMainLooper())
+    private val updateTraffic = object : Runnable {
+        override fun run() {
+            trafficPanel?.bind(TunnelService.traffic.takeIf { TunnelService.status == ConnectionStatus.READY })
+            displayUpdates.postDelayed(this, 1000)
+        }
+    }
     private var page = Page.HOME
     private var pendingProfile: String? = null
     private var launching = false
     private var loadingSubscription = false
+    private var readingDocument = false
     private val worker = Executors.newSingleThreadExecutor()
 
     private val display by lazy { getSharedPreferences("display", MODE_PRIVATE) }
@@ -71,7 +86,7 @@ class MainActivity : Activity() {
             2 -> true
             else -> resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         }
-        if (!dark) setTheme(android.R.style.Theme_Material_Light_NoActionBar)
+        setTheme(if (dark) R.style.AppTheme else R.style.LightAppTheme)
         super.onCreate(savedInstanceState)
         palette = if (dark) Palette.DARK else Palette.LIGHT
         if (!dark && Build.VERSION.SDK_INT < 35) {
@@ -89,7 +104,7 @@ class MainActivity : Activity() {
         page = Page.entries.firstOrNull { it.name == savedInstanceState?.getString("page") } ?: Page.HOME
         pendingProfile = savedInstanceState?.getString("pendingProfile")
         root = column().apply {
-            setBackgroundColor(palette.background)
+            background = BrandBackground(palette.background, palette.accent, palette.tertiary)
             setOnApplyWindowInsetsListener { view, insets ->
                 if (Build.VERSION.SDK_INT >= 35) {
                     val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
@@ -98,7 +113,11 @@ class MainActivity : Activity() {
                 insets
             }
         }
-        setContentView(root)
+        val frame = FrameLayout(this).apply { addView(root, FrameLayout.LayoutParams(-1, -1)) }
+        setContentView(frame)
+        if (savedInstanceState == null && intent.action == Intent.ACTION_MAIN) {
+            startupSplash = StartupSplash(this, frame).also { it.show() }
+        }
         if (savedInstanceState == null) importShared(intent)
     }
 
@@ -109,14 +128,17 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(events, filter, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(events, filter)
         render()
+        displayUpdates.post(updateTraffic)
     }
 
     override fun onStop() {
+        displayUpdates.removeCallbacks(updateTraffic)
         unregisterReceiver(events)
         super.onStop()
     }
 
     override fun onDestroy() {
+        startupSplash?.remove()
         worker.shutdownNow()
         super.onDestroy()
     }
@@ -142,29 +164,31 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
+        trafficPanel = null
         root.removeAllViews()
         val state = profiles.read()
         val status = TunnelService.status
         val busy = launching || status.isBusy
-        val editable = !busy && !status.isActive && !loadingSubscription
+        val editable = !busy && !status.isActive && !loadingSubscription && !readingDocument
         val header = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), 0, dp(12), 0)
         }
-        if (page == Page.PROFILES) header.addView(action("‹", "Назад") { open(Page.HOME) }, fixed(48, 48))
+        if (page == Page.PROFILES) header.addView(iconAction(R.drawable.native_close, "Назад", { open(Page.HOME) }), fixed(48, 48))
         if (page == Page.HOME) {
-            header.addView(ImageView(this).apply { setImageResource(applicationInfo.icon) },
+            header.addView(ImageView(this).apply { setImageResource(R.drawable.vetroff_app_logo) },
                 fixed(28, 28).apply { marginEnd = dp(8) })
         }
-        val heading = if (page == Page.HOME) "VetrOFF" else page.title
+        val heading = if (page == Page.HOME) "VetrOFF Client" else page.title
         header.addView(label(heading, 20, palette.text, true).apply { gravity = Gravity.CENTER_VERTICAL },
             LinearLayout.LayoutParams(0, dp(54), 1f))
         if (page == Page.HOME) {
-            header.addView(label("0.4.0", 12, palette.muted))
-            header.addView(action("⋯", "Диагностика", ::showLog), fixed(48, 48))
+            val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+            header.addView(label("$version dev", 12, palette.muted))
+            header.addView(iconAction(R.drawable.home_health, "Диагностика", ::showLog), fixed(48, 48))
         }
         if (page == Page.HOME || page == Page.PROFILES) {
-            header.addView(action("+", "Добавить профиль", ::addMenu).apply { isEnabled = editable }, fixed(48, 48))
+            header.addView(iconAction(R.drawable.home_add, "Добавить профиль", ::addMenu, tonal = true).apply { isEnabled = editable }, fixed(48, 48))
         }
         root.addView(header)
 
@@ -194,14 +218,25 @@ class MainActivity : Activity() {
     private fun home(content: LinearLayout, selected: Profile?, status: ConnectionStatus, busy: Boolean, editable: Boolean) {
         if (selected == null && !status.isActive) {
             content.gravity = Gravity.CENTER
-            content.addView(powerIcon(palette.accent), fixed(64, 64))
+            content.addView(icon(R.drawable.home_add_moderator, palette.accent), fixed(72, 72))
             gap(content, 20)
             content.addView(label("Добавьте профиль, чтобы подключиться", 19, palette.text, true).centered())
             gap(content, 12)
             content.addView(button("Добавить профиль", editable, ::addMenu))
             return
         }
-        content.addView(row(selected?.name ?: "Профили", selected?.protocol?.label.orEmpty(), true) { open(Page.PROFILES) })
+        content.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = shape(palette.surface, 22)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            addView(column().apply {
+                addView(label(selected?.name ?: "Профили", 17, palette.text, true))
+                selected?.let { addView(label(it.protocol.label, 14, palette.muted)) }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(icon(R.drawable.native_chevron, palette.muted), fixed(24, 24))
+            setOnClickListener { open(Page.PROFILES) }
+            isFocusable = true
+        })
         gap(content, 30)
         val ready = status == ConnectionStatus.READY
         val actionName = when {
@@ -227,8 +262,8 @@ class MainActivity : Activity() {
             elevation = dp(4).toFloat()
             contentDescription = actionName
             stateDescriptionCompat(this, statusText(status))
-            isEnabled = !busy && !loadingSubscription && (ready || selected != null)
-            addView(powerIcon(text), fixed(46, 46))
+            isEnabled = !busy && !loadingSubscription && !readingDocument && (ready || selected != null)
+            addView(icon(if (status == ConnectionStatus.FAILED) R.drawable.privacy_error else R.drawable.home_power, text), fixed(48, 48))
             gap(this, 12)
             addView(label(actionName, 16, text, true).centered())
             setOnClickListener {
@@ -243,6 +278,12 @@ class MainActivity : Activity() {
         gap(content, 8)
         if (ready || status == ConnectionStatus.FAILED) {
             content.addView(button(if (ready) "Диагностика" else "Журнал подключения", true, ::showLog))
+        }
+        gap(content, 12)
+        TrafficPanel(this, palette.accent, palette.surface, palette.text, palette.muted, palette.outline).also {
+            trafficPanel = it
+            it.bind(TunnelService.traffic.takeIf { ready })
+            content.addView(it)
         }
     }
 
@@ -292,9 +333,10 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 isSelected = page == destination
                 val color = if (isSelected) palette.accent else palette.muted
-                addView(label(destination.icon, 22, color).centered().apply {
+                addView(FrameLayout(this@MainActivity).apply {
                     if (isSelected) background = shape(palette.indicator, 18)
-                }, fixed(60, 30))
+                    addView(icon(destination.icon, color), FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
+                }, fixed(64, 32))
                 addView(label(destination.title, 12, color, isSelected).centered())
                 setOnClickListener { open(destination) }
                 contentDescription = destination.title
@@ -303,19 +345,81 @@ class MainActivity : Activity() {
     }
 
     private fun addMenu() {
-        AlertDialog.Builder(this).setTitle("Добавить профиль")
-            .setItems(arrayOf("Из буфера обмена", "Ввести вручную", "Подписка по ссылке")) { _, index ->
-                when (index) {
-                    0 -> importText(clipboard().orEmpty())
-                    1 -> profileDialog()
-                    2 -> subscriptionDialog()
-                }
+        val dialog = Dialog(this)
+        val menu = form().apply {
+            setPadding(dp(16), dp(16), dp(16), dp(20))
+            background = shape(palette.surface, 26)
+            addView(label("Добавить профиль", 20, palette.text, true))
+            gap(this, 16)
+        }
+        val choices = LinearLayout(this).apply { setBaselineAligned(false) }
+        fun tile(text: String, iconId: Int, action: () -> Unit) {
+            choices.addView(column().apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                setPadding(dp(3), dp(6), dp(3), dp(6))
+                addView(FrameLayout(this@MainActivity).apply {
+                    background = shape(palette.indicator, 18)
+                    addView(icon(iconId, palette.accent), FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
+                }, fixed(52, 48))
+                gap(this, 8)
+                addView(label(text, 13, palette.text).centered())
+                setOnClickListener { dialog.dismiss(); action() }
+                isFocusable = true
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        tile("Буфер обмена", R.drawable.native_clipboard) { importText(clipboard().orEmpty()) }
+        tile("Файл", R.drawable.native_file, ::chooseDocument)
+        tile("QR-код", R.drawable.native_qr) {
+            startActivityForResult(Intent(this, QrScannerActivity::class.java), SCAN_QR)
+        }
+        tile("Вручную", R.drawable.native_add, ::manualImport)
+        menu.addView(choices)
+        dialog.setContentView(menu)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.BOTTOM)
+        }
+        dialog.show()
+        dialog.window?.setLayout(minOf(resources.displayMetrics.widthPixels, dp(456)), -2)
+    }
+
+    private fun manualImport() {
+        AlertDialog.Builder(this).setTitle("Добавить вручную")
+            .setItems(arrayOf("Ссылка или конфигурация", "Подписка по ссылке")) { _, choice ->
+                if (choice == 0) profileDialog() else subscriptionDialog()
             }.show()
     }
 
+    private fun chooseDocument() {
+        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/*", "application/json", "image/*", "application/octet-stream"))
+        startActivityForResult(pick, PROFILE_DOCUMENT)
+    }
+
+    private fun importDocument(uri: android.net.Uri) {
+        if (readingDocument) return
+        readingDocument = true
+        render()
+        worker.execute {
+            val value = runCatching { ProfileDocument.read(contentResolver, uri) }.getOrNull()
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                readingDocument = false
+                render()
+                if (value.isNullOrBlank()) toast("Не удалось прочитать профиль или QR-код.")
+                else importText(value)
+            }
+        }
+    }
+
     private fun importShared(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND || TunnelService.status.isActive || loadingSubscription) return
-        intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.let { importText(it.toString()) }
+        if (intent == null || TunnelService.status.isActive || loadingSubscription || readingDocument) return
+        val content = when (intent.action) {
+            Intent.ACTION_SEND -> intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+            Intent.ACTION_VIEW -> intent.dataString
+            else -> null
+        }
+        content?.let(::importText)
     }
 
     private fun importText(raw: String) {
@@ -438,8 +542,10 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == VPN_PERMISSION) {
-            if (resultCode == RESULT_OK) startTunnel() else pendingProfile = null
+        when (requestCode) {
+            VPN_PERMISSION -> if (resultCode == RESULT_OK) startTunnel() else pendingProfile = null
+            PROFILE_DOCUMENT -> if (resultCode == RESULT_OK) data?.data?.let(::importDocument) else Unit
+            SCAN_QR -> if (resultCode == RESULT_OK) data?.getStringExtra(QrScannerActivity.RESULT_QR)?.let(::importText) else Unit
         }
     }
 
@@ -542,15 +648,20 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 30) view.stateDescription = description
     }
 
-    private fun action(text: String, description: String, click: () -> Unit) =
-        button(text, true, click).apply {
+    private fun iconAction(resourceId: Int, description: String, click: () -> Unit, tonal: Boolean = false) =
+        icon(resourceId, if (tonal) palette.accent else palette.text).apply {
             contentDescription = description
-            setTextSize(25f)
-            minimumWidth = 0
-            minWidth = 0
-            setPadding(0, 0, 0, 0)
-            background = shape(palette.indicator, 24)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            if (tonal) background = shape(palette.indicator, 24)
+            setOnClickListener { click() }
+            isFocusable = true
         }
+
+    private fun icon(resourceId: Int, color: Int) = ImageView(this).apply {
+        setImageResource(resourceId)
+        setColorFilter(color)
+        scaleType = ImageView.ScaleType.FIT_CENTER
+    }
 
     private fun button(title: String, enabled: Boolean, click: () -> Unit) = Button(this).apply {
         text = title
@@ -558,22 +669,6 @@ class MainActivity : Activity() {
         isEnabled = enabled
         setTextColor(palette.accent)
         setOnClickListener { click() }
-    }
-
-    private fun powerIcon(color: Int) = object : View(this) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-        }
-        override fun onDraw(canvas: Canvas) {
-            val width = width.toFloat()
-            val height = height.toFloat()
-            paint.strokeWidth = width * .075f
-            canvas.drawArc(RectF(width * .15f, height * .16f, width * .85f, height * .86f),
-                -45f, 270f, false, paint)
-            canvas.drawLine(width / 2, height * .08f, width / 2, height * .45f, paint)
-        }
     }
 
     private fun label(value: String, size: Int, color: Int, bold: Boolean = false) = TextView(this).apply {
@@ -602,22 +697,24 @@ class MainActivity : Activity() {
     private fun toast(value: String) = Toast.makeText(this, value, Toast.LENGTH_SHORT).show()
 
     private data class Palette(val background: Int, val surface: Int, val text: Int, val muted: Int,
-                               val accent: Int, val indicator: Int, val error: Int) {
+                               val accent: Int, val indicator: Int, val error: Int, val tertiary: Int, val outline: Int) {
         companion object {
-            val DARK = palette("#091219", "#17232D", "#EAF3F7", "#B7C9D3", "#7CE5D2", "#203C3C", "#FFB4AB")
-            val LIGHT = palette("#F7FAFC", "#EDF4F5", "#162A33", "#4B626D", "#006B59", "#CEF4E9", "#BA1A1A")
+            val DARK = palette("#091219", "#17232D", "#EAF3F7", "#B7C9D3", "#7CE5D2", "#203C3C", "#FFB4AB", "#D4BFFF", "#30434F")
+            val LIGHT = palette("#F7FAFC", "#EDF4F5", "#162A33", "#4B626D", "#006B59", "#CEF4E9", "#BA1A1A", "#725498", "#CADADD")
 
             private fun palette(background: String, surface: String, text: String, muted: String,
-                                accent: String, indicator: String, error: String) = Palette(
+                                accent: String, indicator: String, error: String, tertiary: String, outline: String) = Palette(
                 Color.parseColor(background), Color.parseColor(surface), Color.parseColor(text),
                 Color.parseColor(muted), Color.parseColor(accent),
-                Color.parseColor(indicator), Color.parseColor(error),
+                Color.parseColor(indicator), Color.parseColor(error), Color.parseColor(tertiary), Color.parseColor(outline),
             )
         }
     }
 
     private companion object {
         const val VPN_PERMISSION = 100
+        const val PROFILE_DOCUMENT = 101
+        const val SCAN_QR = 102
         val themeLabels = arrayOf("Системная", "Светлая", "Тёмная")
     }
 }

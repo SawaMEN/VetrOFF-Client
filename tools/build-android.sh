@@ -11,6 +11,7 @@ src="$root/android/app/src/main"
 out="$root/build"
 mkdir -p "$out"
 kotlin_home="$(bash "$root/tools/prepare-kotlin.sh" "$out/tooling")"
+zxing="$(bash "$root/tools/prepare-zxing.sh" "$out/tooling")"
 stage="$(mktemp -d "$out/android.XXXXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 
@@ -47,12 +48,19 @@ cp "$kotlin_home/license/NOTICE.txt" "$stage/assets/licenses/Kotlin-NOTICE.txt"
 
 
 "$build_tools/aapt2" compile --dir "$src/res" -o "$stage/resources.zip"
+mkdir -p "$stage/generated" "$stage/r-classes"
 "$build_tools/aapt2" link -I "$android_jar" --manifest "$src/AndroidManifest.xml" \
-    -A "$stage/assets" -o "$stage/unsigned.apk" "$stage/resources.zip"
+    --java "$stage/generated" -A "$stage/assets" -o "$stage/unsigned.apk" "$stage/resources.zip"
+javac --release 17 -classpath "$android_jar" -d "$stage/r-classes" \
+    "$stage/generated/app/vetroff/client/standalone/R.java"
+jar cf "$stage/resources.jar" -C "$stage/r-classes" .
 
 bash "$root/tools/build-core.sh" "$stage/vetroff-core.jar"
-"$kotlin_home/bin/kotlinc" "$src/kotlin" -no-reflect -jvm-target 17 -module-name vetroff_android     -classpath "$android_jar:$stage/core.jar:$stage/vetroff-core.jar" -d "$stage/app.jar"
-"$build_tools/d8" --min-api 29 --lib "$android_jar" --output "$stage"     "$stage/app.jar" "$stage/vetroff-core.jar" "$stage/core.jar" "$kotlin_home/lib/kotlin-stdlib.jar"
+"$kotlin_home/bin/kotlinc" "$src/kotlin" -no-reflect -jvm-target 17 -module-name vetroff_android \
+    -classpath "$android_jar:$stage/core.jar:$stage/vetroff-core.jar:$stage/resources.jar:$zxing" -d "$stage/app.jar"
+"$build_tools/d8" --min-api 29 --lib "$android_jar" --output "$stage" \
+    "$stage/app.jar" "$stage/resources.jar" "$stage/vetroff-core.jar" "$stage/core.jar" \
+    "$kotlin_home/lib/kotlin-stdlib.jar" "$zxing"
 (cd "$stage" && zip -q unsigned.apk classes*.dex && zip -q -0 unsigned.apk lib/arm64-v8a/*.so)
 "$build_tools/zipalign" -P 16 -f 4 "$stage/unsigned.apk" "$stage/aligned.apk"
 

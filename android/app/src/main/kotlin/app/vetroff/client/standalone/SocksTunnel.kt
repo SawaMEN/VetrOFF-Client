@@ -116,6 +116,8 @@ internal class SocksTunnel private constructor(private val directory: Path) : Au
         throw IOException("Protocol client did not open its local listener")
     }
 
+    fun trafficCounters(): LongArray? = bridge?.TProxyGetStats()
+
     fun running(): Boolean = core?.isAlive == true && bridge?.TProxyIsRunning() == true
 
     override fun close() {

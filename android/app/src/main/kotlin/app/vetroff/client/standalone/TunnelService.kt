@@ -14,9 +14,12 @@ import android.net.VpnService
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import app.vetroff.client.core.ConnectionStatus
 import app.vetroff.client.core.Profile
 import app.vetroff.client.core.Protocol
+import app.vetroff.client.core.TrafficCounters
+import app.vetroff.client.core.TrafficSample
 import com.vetroff.androidtun.Androidtun
 import com.vetroff.androidtun.Session
 import java.util.concurrent.ScheduledThreadPoolExecutor
@@ -31,6 +34,7 @@ class TunnelService : VpnService() {
     private var tun: ParcelFileDescriptor? = null
     private var session: Session? = null
     private var socks: SocksTunnel? = null
+    private var previousTraffic: TrafficCounters? = null
     @Volatile private var closing = false
     private lateinit var connectivity: ConnectivityManager
 
@@ -107,8 +111,16 @@ class TunnelService : VpnService() {
     }
 
     private fun checkSession() {
-        if (!closing && (session?.running() == false || socks?.running() == false)) {
+        if (closing) return
+        if (session?.running() == false || socks?.running() == false) {
             main.post { stopTunnel(ConnectionStatus.FAILED) }
+            return
+        }
+        val stats = runCatching { socks?.trafficCounters() }.getOrNull()
+        if (stats != null && stats.size >= 4) {
+            val current = TrafficCounters(stats[3], stats[1], SystemClock.elapsedRealtime())
+            traffic = current.sample(previousTraffic)
+            previousTraffic = current
         }
     }
 
@@ -163,6 +175,7 @@ class TunnelService : VpnService() {
     }
 
     private fun publish(value: ConnectionStatus) {
+        if (value != ConnectionStatus.READY) traffic = null
         status = value
         TunnelLog.add(when (value) {
             ConnectionStatus.IDLE -> "Туннель закрыт"
@@ -179,7 +192,7 @@ class TunnelService : VpnService() {
         val stop = PendingIntent.getService(this, 1, Intent(this, TunnelService::class.java).setAction(STOP),
             PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL).setContentTitle("VetrOFF").setContentText(message)
-            .setSmallIcon(android.R.drawable.ic_lock_lock).setOngoing(true).setContentIntent(open)
+            .setSmallIcon(R.drawable.vetroff_notification).setOngoing(true).setContentIntent(open)
             .addAction(Notification.Action.Builder(null, "Отключить", stop).build()).build()
     }
 
@@ -187,6 +200,8 @@ class TunnelService : VpnService() {
         const val STATE_CHANGED = "app.vetroff.client.standalone.STATE_CHANGED"
         const val STOP = "app.vetroff.client.standalone.STOP"
         const val PROFILE = "profile"
+        @Volatile var traffic: TrafficSample? = null
+            private set
         @Volatile var status = ConnectionStatus.IDLE
             private set
 
