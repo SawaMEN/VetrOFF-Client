@@ -55,7 +55,7 @@ mkdir -p "$stage/generated" "$stage/r-classes"
 "$build_tools/aapt2" link -I "$android_jar" --manifest "$src/AndroidManifest.xml" \
     --java "$stage/generated" -A "$stage/assets" -o "$stage/unsigned.apk" "$stage/resources.zip"
 javac --release 17 -classpath "$android_jar" -d "$stage/r-classes" \
-    "$stage/generated/app/vetroff/client/standalone/R.java"
+    "$stage/generated/app/vetroff/client/R.java"
 jar cf "$stage/resources.jar" -C "$stage/r-classes" .
 
 bash "$root/tools/build-core.sh" "$stage/vetroff-core.jar"

@@ -1,4 +1,4 @@
-package app.vetroff.client.standalone
+package app.vetroff.client
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -202,8 +202,8 @@ class TunnelService : VpnService() {
     }
 
     companion object {
-        const val STATE_CHANGED = "app.vetroff.client.standalone.STATE_CHANGED"
-        const val STOP = "app.vetroff.client.standalone.STOP"
+        const val STATE_CHANGED = "app.vetroff.client.STATE_CHANGED"
+        const val STOP = "app.vetroff.client.STOP"
         const val PROFILE = "profile"
         @Volatile var traffic: TrafficSample? = null
             private set

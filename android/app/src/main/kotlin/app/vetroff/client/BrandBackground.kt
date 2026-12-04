@@ -1,4 +1,4 @@
-package app.vetroff.client.standalone
+package app.vetroff.client
 
 import android.graphics.Canvas
 import android.graphics.ColorFilter

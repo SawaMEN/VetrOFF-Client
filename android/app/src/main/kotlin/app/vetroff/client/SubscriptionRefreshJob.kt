@@ -1,4 +1,4 @@
-package app.vetroff.client.standalone
+package app.vetroff.client
 
 import android.app.job.JobInfo
 import android.app.job.JobParameters
@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
 
 object SubscriptionUpdates {
-    const val PROFILES_CHANGED = "app.vetroff.client.standalone.SUBSCRIPTIONS_REFRESHED"
+    const val PROFILES_CHANGED = "app.vetroff.client.SUBSCRIPTIONS_REFRESHED"
     private const val JOB_ID = 18071
     private const val PREFERENCES = "subscription_updates"
     private const val ENABLED = "enabled"
@@ -29,19 +29,26 @@ object SubscriptionUpdates {
         return reconcile(context)
     }
 
-    fun reconcile(context: Context): Boolean {
+    fun reconcile(context: Context): Boolean = try {
         val scheduler = context.getSystemService(JobScheduler::class.java)
-        if (!enabled(context) || ProfileStore(context).read().subscriptions.none { it.autoRefresh }) {
-            scheduler.cancel(JOB_ID)
-            return true
+        when {
+            !enabled(context) || ProfileStore(context).read().subscriptions.none { it.autoRefresh } -> {
+                scheduler.cancel(JOB_ID)
+                true
+            }
+            scheduler.getPendingJob(JOB_ID) != null -> true
+            else -> {
+                val job = JobInfo.Builder(JOB_ID, ComponentName(context, SubscriptionRefreshJob::class.java))
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setPeriodic(TimeUnit.HOURS.toMillis(6))
+                    .setPersisted(true)
+                    .build()
+                scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS
+            }
         }
-        if (scheduler.getPendingJob(JOB_ID) != null) return true
-        val job = JobInfo.Builder(JOB_ID, ComponentName(context, SubscriptionRefreshJob::class.java))
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-            .setPeriodic(TimeUnit.HOURS.toMillis(6))
-            .setPersisted(true)
-            .build()
-        return runCatching { scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS }.getOrDefault(false)
+    } catch (failure: RuntimeException) {
+        android.util.Log.w("VetrOFF", "Subscription scheduling is unavailable", failure)
+        false
     }
 }
 

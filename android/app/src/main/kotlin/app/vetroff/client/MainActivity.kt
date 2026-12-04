@@ -1,4 +1,4 @@
-package app.vetroff.client.standalone
+package app.vetroff.client
 
 import android.app.Activity
 import android.app.AlertDialog
@@ -66,6 +66,7 @@ class MainActivity : Activity() {
     private var pendingServerSwitch: String? = null
     private val serverProbes by lazy { ServerProbeController(this) { serversContent?.refresh() } }
     private val displayUpdates = Handler(Looper.getMainLooper())
+    private val scheduleSubscriptions = Runnable { SubscriptionUpdates.reconcile(this) }
     private val updateTraffic = object : Runnable {
         override fun run() {
             trafficPanel?.bind(TunnelService.traffic.takeIf { TunnelService.status == ConnectionStatus.READY })
@@ -138,15 +139,16 @@ class MainActivity : Activity() {
         super.onStart()
         launching = false
         if (!TunnelService.status.isActive) runCatching { profiles.update { it.pruneRemovedProfiles() } }
-        SubscriptionUpdates.reconcile(this)
         val filter = IntentFilter(TunnelService.STATE_CHANGED).apply { addAction(SubscriptionUpdates.PROFILES_CHANGED) }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(events, filter, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(events, filter)
         if (!completeServerSwitch()) render()
+        displayUpdates.post(scheduleSubscriptions)
         displayUpdates.post(updateTraffic)
     }
 
     override fun onStop() {
+        displayUpdates.removeCallbacks(scheduleSubscriptions)
         displayUpdates.removeCallbacks(updateTraffic)
         unregisterReceiver(events)
         super.onStop()

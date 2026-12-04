@@ -1,4 +1,4 @@
-package app.vetroff.client.standalone
+package app.vetroff.client
 
 import java.text.SimpleDateFormat
 import java.util.Date

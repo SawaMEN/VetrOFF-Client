@@ -1,4 +1,4 @@
-package app.vetroff.client.standalone
+package app.vetroff.client
 
 import android.content.ContentResolver
 import android.graphics.ImageDecoder

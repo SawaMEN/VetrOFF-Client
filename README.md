@@ -55,7 +55,7 @@ bash tools/build-android.sh
 
 Общий модуль можно собрать отдельно командой `bash tools/build-core.sh`. Результат — `build/vetroff-core.jar`.
 
-Android-сборка создаёт `build/VetrOFF-Android-arm64-debug.apk` с отладочной подписью. Для обновления тестовой сборки без переустановки нужен тот же отладочный ключ. Приложение использует отдельный идентификатор пакета `app.vetroff.client.standalone` и устанавливается рядом с клиентом из форка Hiddify. Исходники адаптации Sudoku со сборкой публикуются как `build/sudoku-v0.5.2-1-android-source.tar.gz`. Исходники Mieru доступны на [соответствующем релизном теге](https://github.com/enfein/mieru/tree/v3.40.0).
+Android-сборка создаёт `build/VetrOFF-Android-arm64-debug.apk` с отладочной подписью. Для обновления тестовой сборки без переустановки нужен тот же отладочный ключ. Идентификатор приложения — `app.vetroff.client`. Прежние сборки `app.vetroff.client.standalone` Android считает отдельным приложением, с отдельными профилями и настройками. Если `app.vetroff.client` уже установлен, установку поверх него Android разрешает при совместимой подписи и версии. Исходники адаптации Sudoku со сборкой публикуются как `build/sudoku-v0.5.2-1-android-source.tar.gz`. Исходники Mieru доступны на [соответствующем релизном теге](https://github.com/enfein/mieru/tree/v3.40.0).
 
 ## Оставшиеся работы
 
