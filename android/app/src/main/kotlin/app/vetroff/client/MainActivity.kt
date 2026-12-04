@@ -5,10 +5,12 @@ import android.app.AlertDialog
 import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
@@ -21,17 +23,23 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.text.Editable
+import android.text.TextWatcher
 import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.BaseAdapter
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
@@ -57,7 +65,10 @@ class MainActivity : Activity() {
         PRIVACY("Приватность", R.drawable.native_shield),
         SETTINGS("Настройки", R.drawable.native_settings),
         PROFILES("Профили", R.drawable.settings_view_list),
-        SERVERS("Серверы", R.drawable.native_flash)
+        SERVERS("Серверы", R.drawable.native_flash),
+        APPS("Приложения", R.drawable.settings_layers),
+        LOGS("Журнал подключения", R.drawable.settings_description),
+        ABOUT("О приложении", R.drawable.native_info),
     }
 
     private lateinit var profiles: ProfileStore
@@ -66,6 +77,15 @@ class MainActivity : Activity() {
     private var startupSplash: StartupSplash? = null
     private var trafficPanel: TrafficPanel? = null
     private var serversContent: ServersContent? = null
+    private var routingDraft: AppRouting? = null
+    private var appSearch = ""
+    private var hideSystemApps = false
+    private var logSearch = ""
+    private var logLevel: TunnelLog.Level? = null
+    private var logParent = Page.HOME
+    private var frozenLog: List<TunnelLog.Entry>? = null
+    private var logRows: LinearLayout? = null
+    private var renderedLog: List<TunnelLog.Entry>? = null
     private var serverSearch = ""
     private var pendingServerSwitch: String? = null
     private val serverProbes by lazy { ServerProbeController(this) { serversContent?.refresh() } }
@@ -74,6 +94,7 @@ class MainActivity : Activity() {
     private val updateTraffic = object : Runnable {
         override fun run() {
             trafficPanel?.bind(TunnelService.traffic.takeIf { TunnelService.status == ConnectionStatus.READY })
+            refreshLog()
             displayUpdates.postDelayed(this, 1000)
         }
     }
@@ -116,6 +137,14 @@ class MainActivity : Activity() {
         pendingProfile = savedInstanceState?.getString("pendingProfile")
         pendingServerSwitch = savedInstanceState?.getString("pendingServerSwitch")
         serverSearch = savedInstanceState?.getString("serverSearch").orEmpty()
+        appSearch = savedInstanceState?.getString("appSearch").orEmpty()
+        hideSystemApps = savedInstanceState?.getBoolean("hideSystemApps") ?: false
+        logParent = if (savedInstanceState?.getString("logParent") == Page.SETTINGS.name) Page.SETTINGS else Page.HOME
+        savedInstanceState?.getString("routingMode")?.let { mode ->
+            routingDraft = AppRouting(AppRoutingMode.valueOf(mode),
+                savedInstanceState.getStringArrayList("routingInclude").orEmpty().toSet(),
+                savedInstanceState.getStringArrayList("routingExclude").orEmpty().toSet())
+        }
         root = column().apply {
             background = BrandBackground(palette.background, palette.accent, palette.tertiary)
             setOnApplyWindowInsetsListener { view, insets ->
@@ -174,15 +203,30 @@ class MainActivity : Activity() {
         outState.putString("pendingProfile", pendingProfile)
         outState.putString("pendingServerSwitch", pendingServerSwitch)
         outState.putString("serverSearch", serverSearch)
+        outState.putString("appSearch", appSearch)
+        outState.putBoolean("hideSystemApps", hideSystemApps)
+        outState.putString("logParent", logParent.name)
+        routingDraft?.let {
+            outState.putString("routingMode", it.mode.name)
+            outState.putStringArrayList("routingInclude", ArrayList(it.included))
+            outState.putStringArrayList("routingExclude", ArrayList(it.excluded))
+        }
         outState.putString("page", page.name)
         super.onSaveInstanceState(outState)
     }
 
     override fun onBackPressed() {
-        if (page == Page.HOME) super.onBackPressed() else open(Page.HOME)
+        when (page) {
+            Page.HOME -> super.onBackPressed()
+            Page.APPS -> open(Page.PRIVACY)
+            Page.LOGS -> open(logParent)
+            Page.ABOUT -> open(Page.SETTINGS)
+            else -> open(Page.HOME)
+        }
     }
 
     private fun open(destination: Page) {
+        if (page == Page.APPS && destination != Page.APPS) routingDraft = null
         page = destination
         render()
     }
@@ -190,6 +234,8 @@ class MainActivity : Activity() {
     private fun render() {
         trafficPanel = null
         serversContent = null
+        logRows = null
+        renderedLog = null
         root.removeAllViews()
         val state = profiles.read()
         val status = TunnelService.status
@@ -199,8 +245,8 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), 0, dp(12), 0)
         }
-        if (page == Page.PROFILES || page == Page.SERVERS) {
-            header.addView(iconAction(R.drawable.native_back_arrow, "Назад", { open(Page.HOME) }), fixed(48, 48))
+        if (page in listOf(Page.PROFILES, Page.SERVERS, Page.APPS, Page.LOGS, Page.ABOUT)) {
+            header.addView(iconAction(R.drawable.native_back_arrow, "Назад", ::onBackPressed), fixed(48, 48))
         }
         if (page == Page.HOME) {
             header.addView(ImageView(this).apply { setImageResource(R.drawable.vetroff_app_logo) },
@@ -220,7 +266,17 @@ class MainActivity : Activity() {
         if (page == Page.HOME || page == Page.PROFILES) {
             header.addView(iconAction(R.drawable.home_add, "Добавить профиль", ::addMenu, tonal = true).apply { isEnabled = editable }, fixed(48, 48))
         }
+        if (page == Page.LOGS) logActions(header)
         root.addView(header)
+
+        if (page == Page.APPS) {
+            showAppRouting(editable)
+            return
+        }
+        if (page == Page.LOGS) {
+            showLogContent()
+            return
+        }
 
         if (page == Page.SERVERS) {
             val list = ServersContent(this, state, serverSearch, serverOrder(),
@@ -242,25 +298,32 @@ class MainActivity : Activity() {
         when (page) {
             Page.HOME -> home(content, state.selected, status, busy, editable)
             Page.PROFILES -> showProfiles(content, state.entries, state.selectedId, state.subscriptions, editable)
-            Page.SERVERS -> Unit
+            Page.SERVERS, Page.APPS, Page.LOGS -> Unit
+            Page.ABOUT -> showAbout(content)
             Page.PRIVACY -> {
                 section(content, "Маршрутизация")
-                content.addView(row("Приложения вне VPN", "Исключения для выбранных приложений", editable, ::routingDialog))
+                val routing = profiles.appRouting()
+                content.addView(settingRow(R.drawable.settings_layers, "Приложения",
+                    if (routing.mode == AppRoutingMode.ALL) routing.mode.title else "${routing.mode.title} · ${routing.selection.size}",
+                    true) { open(Page.APPS) })
             }
             Page.SETTINGS -> {
                 section(content, "Приложение")
-                content.addView(row("Оформление", themeLabels[display.getInt("theme", 0)], true, ::themeDialog))
+                content.addView(settingRow(R.drawable.native_settings, "Оформление", themeLabels[display.getInt("theme", 0)], true, ::themeDialog))
                 gap(content, 8)
-                content.addView(row("Журнал подключения", "Состояние и ошибки VPN", true, ::showLog))
+                content.addView(settingRow(R.drawable.settings_description, "Журнал подключения", "Состояние и ошибки VPN", true, ::showLog))
                 gap(content, 8)
-                content.addView(row("Автообновление подписок",
+                content.addView(settingRow(R.drawable.native_info, "О приложении", "Версия и исходный код", true) { open(Page.ABOUT) })
+                gap(content, 20)
+                section(content, "Профили и подписки")
+                content.addView(settingRow(R.drawable.native_arrow_down, "Автообновление подписок",
                     if (SubscriptionUpdates.enabled(this)) "Включено · примерно каждые 6 часов" else "Выключено",
                     true, ::subscriptionUpdatesDialog))
                 gap(content, 8)
-                content.addView(row("Резервная копия", "Профили и подписки", editable, ::backupMenu))
+                content.addView(settingRow(R.drawable.native_file, "Резервная копия", "Экспорт и восстановление", editable, ::backupMenu))
             }
         }
-        if (page != Page.PROFILES && page != Page.SERVERS) root.addView(navigation())
+        if (page in listOf(Page.HOME, Page.PRIVACY, Page.SETTINGS)) root.addView(navigation())
     }
 
     private fun home(content: LinearLayout, selected: Profile?, status: ConnectionStatus, busy: Boolean, editable: Boolean) {
@@ -720,19 +783,108 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun routingDialog() {
+    private data class RoutingApp(val id: String, val title: String, val system: Boolean)
+
+    private fun showAppRouting(editable: Boolean) {
+        var draft = routingDraft ?: profiles.appRouting()
+        val view = column().apply { setPadding(dp(20), dp(12), dp(20), dp(20)) }
+        val mode = Spinner(this).apply {
+            contentDescription = "Режим маршрутизации"
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item, AppRoutingMode.entries.map { it.title })
+                .apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            setSelection(draft.mode.ordinal)
+            isEnabled = editable
+        }
+        view.addView(mode, LinearLayout.LayoutParams(-1, dp(48)))
+        val search = field(view, "Поиск по названию или пакету", appSearch)
+        val hide = CheckBox(this).apply { text = "Скрыть системные"; isChecked = hideSystemApps }
+        view.addView(hide)
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = packageManager.queryIntentActivities(launcher, 0)
             .filter { it.activityInfo.packageName != packageName }.distinctBy { it.activityInfo.packageName }
-            .sortedBy { it.loadLabel(packageManager).toString().lowercase() }
-        val packages = profiles.bypassPackages().toMutableSet()
-        AlertDialog.Builder(this).setTitle("Приложения вне VPN")
-            .setMultiChoiceItems(apps.map { it.loadLabel(packageManager) }.toTypedArray(),
-                BooleanArray(apps.size) { apps[it].activityInfo.packageName in packages }) { _, index, enabled ->
-                val name = apps[index].activityInfo.packageName
-                if (enabled) packages.add(name) else packages.remove(name)
-            }.setNegativeButton("Отмена", null)
-            .setPositiveButton("Сохранить") { _, _ -> profiles.setBypassPackages(packages) }.show()
+            .map {
+                val info = it.activityInfo.applicationInfo
+                RoutingApp(info.packageName, it.loadLabel(packageManager).toString(),
+                    info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0)
+            }.sortedBy { it.title.lowercase() }
+        var visible = emptyList<RoutingApp>()
+        val adapter = object : BaseAdapter() {
+            override fun getCount() = visible.size
+            override fun getItem(position: Int) = visible[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val app = getItem(position)
+                return LinearLayout(this@MainActivity).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(4), dp(8), dp(4), dp(8))
+                    addView(ImageView(this@MainActivity).apply {
+                        setImageDrawable(runCatching { packageManager.getApplicationIcon(app.id) }.getOrNull())
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }, fixed(36, 36).apply { marginEnd = dp(12) })
+                    addView(column().apply {
+                        addView(label(app.title, 16, palette.text, true))
+                        addView(label(app.id, 12, palette.muted))
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(CheckBox(this@MainActivity).apply {
+                        isChecked = app.id in draft.selection
+                        isEnabled = editable && draft.mode != AppRoutingMode.ALL
+                        isClickable = false
+                        isFocusable = false
+                        contentDescription = app.title
+                    })
+                }
+            }
+        }
+        val empty = label("", 14, palette.muted).centered()
+        val list = ListView(this).apply { this.adapter = adapter }
+        val results = FrameLayout(this).apply {
+            addView(list, FrameLayout.LayoutParams(-1, -1))
+            addView(empty, FrameLayout.LayoutParams(-1, -1))
+        }
+        view.addView(results, LinearLayout.LayoutParams(-1, 0, 1f))
+        val save = button("Сохранить", editable) {
+            if (TunnelService.status.isActive || launching) {
+                toast("Отключите VPN, чтобы изменить маршрутизацию.")
+            } else {
+                profiles.setAppRouting(draft)
+                open(Page.PRIVACY)
+            }
+        }
+        view.addView(save)
+        root.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
+        fun refresh() {
+            routingDraft = draft
+            val selecting = draft.mode != AppRoutingMode.ALL
+            val query = appSearch.trim()
+            visible = if (selecting) apps.filter { app ->
+                (!hideSystemApps || !app.system) &&
+                    (app.title.contains(query, ignoreCase = true) || app.id.contains(query, ignoreCase = true))
+            }.sortedBy { it.id !in draft.selection } else emptyList()
+            search.visibility = if (selecting) View.VISIBLE else View.GONE
+            hide.visibility = search.visibility
+            empty.visibility = if (visible.isEmpty()) View.VISIBLE else View.GONE
+            empty.text = if (selecting) "Приложения не найдены" else "VPN применяется ко всем приложениям"
+            save.isEnabled = editable && (draft.mode != AppRoutingMode.INCLUDE || apps.any { it.id in draft.included })
+            adapter.notifyDataSetChanged()
+        }
+        mode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, selected: View?, index: Int, id: Long) {
+                draft = draft.copy(mode = AppRoutingMode.entries[index])
+                refresh()
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+        list.setOnItemClickListener { _, _, position, _ ->
+            if (editable) {
+                val packageId = visible[position].id
+                val selection = draft.selection
+                draft = draft.withSelection(if (packageId in selection) selection - packageId else selection + packageId)
+                refresh()
+            }
+        }
+        hide.setOnCheckedChangeListener { _, checked -> hideSystemApps = checked; refresh() }
+        search.observeText { appSearch = it; refresh() }
+        refresh()
     }
 
     private fun themeDialog() {
@@ -776,8 +928,116 @@ class MainActivity : Activity() {
     }
 
     private fun showLog() {
-        AlertDialog.Builder(this).setTitle("Журнал подключения").setMessage(TunnelLog.text())
-            .setPositiveButton("Закрыть", null).show()
+        logParent = page
+        open(Page.LOGS)
+    }
+
+    private fun logActions(header: LinearLayout) {
+        val paused = frozenLog != null
+        header.addView(iconAction(if (paused) R.drawable.native_log_play else R.drawable.native_log_pause,
+            if (paused) "Продолжить обновление" else "Приостановить обновление", {
+                frozenLog = if (paused) null else TunnelLog.snapshot()
+                render()
+            }), fixed(42, 48))
+        header.addView(iconAction(R.drawable.native_log_clear, "Очистить журнал", {
+            confirm("Очистить журнал?", "Записи текущего сеанса будут удалены.", "Очистить") {
+                TunnelLog.clear()
+                if (frozenLog != null) frozenLog = emptyList()
+                refreshLog()
+            }
+        }), fixed(42, 48))
+        header.addView(iconAction(R.drawable.native_more, "Поделиться журналом", {
+            val text = matchingLog().joinToString("\n") { it.text() }
+            if (text.isEmpty()) toast("Нет записей для отправки.")
+            else startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, text), null))
+        }), fixed(42, 48))
+    }
+
+    private fun showLogContent() {
+        val content = column().apply { setPadding(dp(20), dp(8), dp(20), dp(16)) }
+        val search = field(content, "Поиск в журнале", logSearch)
+        val filter = Spinner(this).apply {
+            contentDescription = "Уровень журнала"
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item,
+                listOf("Все уровни") + TunnelLog.Level.entries.map { it.title })
+                .apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            setSelection(logLevel?.ordinal?.plus(1) ?: 0)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, selected: View?, index: Int, id: Long) {
+                    logLevel = TunnelLog.Level.entries.getOrNull(index - 1)
+                    refreshLog()
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
+        }
+        content.addView(filter, LinearLayout.LayoutParams(-1, dp(48)))
+        val rows = column()
+        logRows = rows
+        content.addView(ScrollView(this).apply { addView(rows) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
+        search.observeText { logSearch = it; refreshLog() }
+        refreshLog()
+    }
+
+    private fun matchingLog(): List<TunnelLog.Entry> = (frozenLog ?: TunnelLog.snapshot()).filter {
+        (logLevel == null || logLevel == it.level) && it.text().contains(logSearch.trim(), ignoreCase = true)
+    }
+
+    private fun refreshLog() {
+        val rows = logRows ?: return
+        val entries = matchingLog()
+        if (entries == renderedLog) return
+        renderedLog = entries
+        rows.removeAllViews()
+        if (entries.isEmpty()) rows.addView(label("Нет записей", 14, palette.muted))
+        for (entry in entries) {
+            rows.addView(column().apply {
+                background = shape(palette.surface, 12)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                val color = if (entry.level == TunnelLog.Level.ERROR) palette.error else palette.accent
+                addView(label("${entry.time}  ·  ${entry.level.title}", 12, color, true))
+                addView(label(entry.message, 14, palette.text).apply { setTextIsSelectable(true) })
+            })
+            gap(rows, 6)
+        }
+    }
+
+    private fun showAbout(content: LinearLayout) {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        val version = "Версия ${info.versionName} (${info.longVersionCode})"
+        content.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(ImageView(this@MainActivity).apply { setImageResource(R.drawable.vetroff_app_logo) },
+                fixed(64, 64).apply { marginEnd = dp(16) })
+            addView(column().apply {
+                addView(label("VetrOFF Client", 22, palette.text, true))
+                addView(label(version, 14, palette.muted))
+                addView(label(packageName, 13, palette.muted))
+            })
+        })
+        gap(content, 16)
+        content.addView(settingRow(R.drawable.native_clipboard, "Скопировать сведения", "Версия, пакет и Android", true) {
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("VetrOFF Client",
+                "VetrOFF Client\n$version\n$packageName\nAndroid ${Build.VERSION.RELEASE}"))
+            if (Build.VERSION.SDK_INT <= 32) toast("Сведения скопированы.")
+        })
+        gap(content, 8)
+        content.addView(settingRow(R.drawable.settings_description, "Исходный код клиента", "SawaMEN/VetrOFF-Client", true) {
+            openProjectLink("https://github.com/SawaMEN/VetrOFF-Client")
+        })
+        gap(content, 8)
+        content.addView(settingRow(R.drawable.settings_layers, "Форк VetrOFF", "SawaMEN/hiddify-app", true) {
+            openProjectLink("https://github.com/SawaMEN/hiddify-app")
+        })
+    }
+
+    private fun openProjectLink(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: ActivityNotFoundException) {
+            toast("Android не нашёл приложение для открытия ссылки.")
+        }
     }
 
     private fun update(change: (Profiles) -> Profiles) {
@@ -827,6 +1087,31 @@ class MainActivity : Activity() {
         if (description.isNotEmpty()) addView(label(description, 13, palette.muted))
         setOnClickListener { click() }
         isEnabled = enabled
+    }
+
+    private fun settingRow(iconId: Int, title: String, description: String, enabled: Boolean,
+                           click: () -> Unit) = LinearLayout(this).apply {
+        background = shape(palette.surface, 20)
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(66)
+        setPadding(dp(16), dp(10), dp(14), dp(10))
+        addView(icon(iconId, palette.accent), fixed(24, 24).apply { marginEnd = dp(14) })
+        addView(column().apply {
+            addView(label(title, 16, palette.text, true))
+            addView(label(description, 13, palette.muted))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        addView(icon(R.drawable.native_chevron, palette.muted), fixed(22, 22))
+        setOnClickListener { click() }
+        isEnabled = enabled
+        alpha = if (enabled) 1f else .55f
+    }
+
+    private fun EditText.observeText(change: (String) -> Unit) {
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = change(s.orEmpty().toString())
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
     }
 
     private fun section(parent: LinearLayout, title: String) {

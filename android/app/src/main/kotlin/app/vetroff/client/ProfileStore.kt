@@ -26,10 +26,19 @@ internal class ProfileStore(context: Context) {
         return true
     }
 
-    fun bypassPackages(): Set<String> = preferences.getStringSet("bypassApps", emptySet()).orEmpty().toSet()
+    fun appRouting(): AppRouting {
+        val excluded = preferences.getStringSet("bypassApps", emptySet()).orEmpty().toSet()
+        val included = preferences.getStringSet("vpnApps", emptySet()).orEmpty().toSet()
+        val savedMode = preferences.getString("appRoutingMode", null)
+        val mode = AppRoutingMode.entries.firstOrNull { it.name == savedMode }
+            ?: if (excluded.isEmpty()) AppRoutingMode.ALL else AppRoutingMode.EXCLUDE
+        return AppRouting(mode, included, excluded)
+    }
 
-    fun setBypassPackages(packages: Set<String>) {
-        preferences.edit().putStringSet("bypassApps", packages.toSet()).apply()
+    fun setAppRouting(routing: AppRouting) {
+        preferences.edit().putString("appRoutingMode", routing.mode.name)
+            .putStringSet("vpnApps", routing.included.toSet())
+            .putStringSet("bypassApps", routing.excluded.toSet()).apply()
     }
 
     private fun <T> readList(key: String, decode: (JSONArray) -> List<T>): List<T> = try {

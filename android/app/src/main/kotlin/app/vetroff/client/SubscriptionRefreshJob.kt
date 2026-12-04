@@ -83,7 +83,7 @@ class SubscriptionRefreshJob : JobService() {
                         }
                     }.onSuccess { changed ->
                         if (changed) sendBroadcast(Intent(SubscriptionUpdates.PROFILES_CHANGED).setPackage(packageName))
-                    }.onFailure { TunnelLog.add("Не удалось сохранить обновление подписки") }
+                    }.onFailure { TunnelLog.add("Не удалось сохранить обновление подписки", TunnelLog.Level.ERROR) }
                 }
             }
             main.post {

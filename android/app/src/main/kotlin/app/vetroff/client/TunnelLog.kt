@@ -5,15 +5,26 @@ import java.util.Date
 import java.util.Locale
 
 internal object TunnelLog {
-    private val events = ArrayDeque<String>()
+    enum class Level(val title: String) {
+        INFO("Информация"), ERROR("Ошибка"),
+    }
+
+    data class Entry(val time: String, val level: Level, val message: String) {
+        fun text(): String = "$time  ${level.title}  $message"
+    }
+
+    private val events = ArrayDeque<Entry>()
+    private val clock = SimpleDateFormat("HH:mm:ss", Locale.ROOT)
 
     @Synchronized
-    fun add(event: String) {
+    fun add(event: String, level: Level = Level.INFO) {
         if (events.size == 60) events.removeFirst()
-        val time = SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(Date())
-        events.addLast("$time  $event")
+        events.addLast(Entry(clock.format(Date()), level, event))
     }
 
     @Synchronized
-    fun text(): String = events.joinToString("\n").ifEmpty { "Событий подключения пока нет." }
+    fun snapshot(): List<Entry> = events.toList()
+
+    @Synchronized
+    fun clear() = events.clear()
 }

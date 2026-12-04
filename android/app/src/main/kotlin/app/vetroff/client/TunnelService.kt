@@ -72,7 +72,7 @@ class TunnelService : VpnService() {
             )
             observingNetworks = true
         } catch (_: RuntimeException) {
-            TunnelLog.add("Android не разрешил отслеживать смену сети")
+            TunnelLog.add("Android не разрешил отслеживать смену сети", TunnelLog.Level.ERROR)
         }
     }
 
@@ -90,7 +90,7 @@ class TunnelService : VpnService() {
         try {
             startForeground(NOTIFICATION_ID, notification("Запуск туннеля…"))
         } catch (_: RuntimeException) {
-            TunnelLog.add("Android не разрешил запустить службу VPN")
+            TunnelLog.add("Android не разрешил запустить службу VPN", TunnelLog.Level.ERROR)
             stopTunnel(ConnectionStatus.FAILED)
             return START_NOT_STICKY
         }
@@ -115,13 +115,10 @@ class TunnelService : VpnService() {
             }
             val builder = Builder().setSession("VetrOFF").setMtu(MTU).setBlocking(false)
                 .addAddress("198.18.0.1", 30).addAddress("fd00:1822::1", 64)
-                .addRoute("0.0.0.0", 0).addRoute("::", 0).addDisallowedApplication(packageName)
-            for (bypass in ProfileStore(this).bypassPackages()) {
-                try {
-                    builder.addDisallowedApplication(bypass)
-                } catch (_: PackageManager.NameNotFoundException) {
-                    // A stored package can have been uninstalled.
-                }
+                .addRoute("0.0.0.0", 0).addRoute("::", 0)
+            if (!configureAppRouting(builder)) {
+                failTunnel("Для режима «Только выбранные через VPN» нет установленных приложений")
+                return
             }
             if (profile.protocol == Protocol.NAIVE) builder.addDnsServer(SocksTunnel.NAIVE_DNS)
             else builder.addDnsServer(DNS4).addDnsServer(DNS6)
@@ -150,6 +147,23 @@ class TunnelService : VpnService() {
         } catch (_: LinkageError) {
             failTunnel("Не удалось загрузить ядро ${profile.protocol.label}")
         }
+    }
+
+    private fun configureAppRouting(builder: Builder): Boolean {
+        val routing = ProfileStore(this).appRouting()
+        val include = routing.mode == AppRoutingMode.INCLUDE
+        if (!include) builder.addDisallowedApplication(packageName)
+        var added = false
+        for (app in routing.selection - packageName) {
+            try {
+                if (include) builder.addAllowedApplication(app) else builder.addDisallowedApplication(app)
+                added = true
+            } catch (_: PackageManager.NameNotFoundException) {
+                // Apps can be removed between saving the list and starting the VPN.
+            }
+        }
+        // Android treats an empty allowlist as an unrestricted VPN.
+        return !include || added
     }
 
     private fun checkSession() {
@@ -184,7 +198,7 @@ class TunnelService : VpnService() {
     private fun failTunnel(reason: String) {
         main.post {
             if (!closing) {
-                TunnelLog.add(reason)
+                TunnelLog.add(reason, TunnelLog.Level.ERROR)
                 stopTunnel(ConnectionStatus.FAILED)
             }
         }
@@ -238,13 +252,14 @@ class TunnelService : VpnService() {
             activeProfileId = null
             runCatching { ProfileStore(this).update { it.pruneRemovedProfiles() } }
         }
-        TunnelLog.add(when (value) {
+        val event = when (value) {
             ConnectionStatus.IDLE -> "Туннель закрыт"
             ConnectionStatus.STARTING -> "Запуск VPN"
             ConnectionStatus.READY -> "Локальный TUN запущен"
             ConnectionStatus.STOPPING -> "Закрытие VPN"
             ConnectionStatus.FAILED -> "VPN отключён из-за ошибки"
-        })
+        }
+        TunnelLog.add(event, if (value == ConnectionStatus.FAILED) TunnelLog.Level.ERROR else TunnelLog.Level.INFO)
         sendBroadcast(Intent(STATE_CHANGED).setPackage(packageName))
     }
 
