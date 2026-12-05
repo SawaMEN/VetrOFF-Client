@@ -660,6 +660,12 @@ class MainActivity : Activity() {
         content.addView(settingRow(R.drawable.settings_dns, "DNS профиля", dnsDescription,
             editable && customDns && !profile.removedFromSubscription) { profileDnsDialog(profile) })
         gap(content, 8)
+        if (profile.protocol == Protocol.HYSTERIA) {
+            val summary = "SNI: ${profile.tlsSni ?: "Из ссылки"}\nОтпечаток: ${if (profile.tlsPin == null) "Из ссылки" else "Задан"}"
+            content.addView(settingRow(R.drawable.native_shield, "TLS профиля", summary,
+                editable && !profile.removedFromSubscription) { profileTlsDialog(profile) })
+            gap(content, 8)
+        }
         val measurement = diagnosticCard(content, "Проверка сервера", "")
         val check = Button(this).apply {
             isAllCaps = false
@@ -764,6 +770,45 @@ class MainActivity : Activity() {
                     } else {
                         update { state -> state.copy(entries = state.entries.map {
                             if (it.id == current.id) it.copy(dns4Override = dns4, dns6Override = dns6) else it
+                        }) }
+                        true
+                    }
+                }
+            }
+        }.show()
+    }
+
+    private fun profileTlsDialog(profile: Profile) {
+        if (profile.protocol != Protocol.HYSTERIA) return
+        val form = form()
+        form.addView(label("Пустые поля сохраняют параметры исходной ссылки. SNI должен соответствовать серверу; SHA-256 берите из доверенного источника. Проверка сертификатов не отключается этой настройкой.", 13, palette.muted))
+        val sni = field(form, "Имя сервера (SNI)", profile.tlsSni.orEmpty())
+        val pin = field(form, "SHA-256 сертификата (64 hex)", profile.tlsPin.orEmpty())
+        formDialog("TLS Hysteria2", form, "Сохранить") {
+            val name = sni.text.toString().trim().ifEmpty { null }
+            val fingerprint = pin.text.toString().trim().ifEmpty { null }
+            TunnelClient.refresh(this)
+            when {
+                name != null && !app.vetroff.client.core.HysteriaTls.validSni(name) -> {
+                    sni.error = "Введите корректное доменное имя"
+                    false
+                }
+                fingerprint != null && !app.vetroff.client.core.HysteriaTls.validPin(fingerprint) -> {
+                    pin.error = "Ожидается SHA-256: 64 шестнадцатеричных символа"
+                    false
+                }
+                TunnelClient.status.isActive || launching || loadingSubscription || readingDocument -> {
+                    toast("Остановите VPN перед изменением профиля.")
+                    false
+                }
+                else -> {
+                    val current = profiles.read().entries.firstOrNull { it.id == profile.id }
+                    if (current != profile || current.removedFromSubscription) {
+                        toast("Профиль изменился. Откройте настройки заново.")
+                        false
+                    } else {
+                        update { state -> state.copy(entries = state.entries.map {
+                            if (it.id == current.id) it.copy(tlsSni = name, tlsPin = fingerprint) else it
                         }) }
                         true
                     }

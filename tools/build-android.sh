@@ -69,16 +69,29 @@ bash "$root/tools/build-core.sh" "$stage/vetroff-core.jar"
 (cd "$stage" && zip -q unsigned.apk classes*.dex && zip -q -9 unsigned.apk lib/arm64-v8a/*.so)
 "$build_tools/zipalign" -P 16 -f 4 "$stage/unsigned.apk" "$stage/aligned.apk"
 
-key="$out/debug.keystore"
-if [[ ! -f "$key" ]]; then
-    keytool -genkeypair -keystore "$key" -storepass android -keypass android -alias androiddebugkey \
-        -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
+if [[ "${VETROFF_RELEASE:-0}" == 1 ]]; then
+    : "${VETROFF_KEYSTORE:?Release keystore required}"
+    : "${VETROFF_KEY_ALIAS:?Release key alias required}"
+    : "${VETROFF_STORE_PASSWORD:?Release keystore password required}"
+    : "${VETROFF_KEY_PASSWORD:?Release key password required}"
+    key="$VETROFF_KEYSTORE"
+    alias="$VETROFF_KEY_ALIAS"
+    apk="VetrOFF-Android-arm64.apk"
+else
+    key="$out/debug.keystore"
+    alias=androiddebugkey
+    apk="VetrOFF-Android-arm64-debug.apk"
+    export VETROFF_STORE_PASSWORD=android VETROFF_KEY_PASSWORD=android
+    if [[ ! -f "$key" ]]; then
+        keytool -genkeypair -keystore "$key" -storepass android -keypass android -alias androiddebugkey \
+            -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
+    fi
 fi
-"$build_tools/apksigner" sign --ks "$key" --ks-pass pass:android --key-pass pass:android \
-    --out "$stage/VetrOFF-Android-arm64-debug.apk" "$stage/aligned.apk"
-"$build_tools/apksigner" verify "$stage/VetrOFF-Android-arm64-debug.apk"
-"$build_tools/zipalign" -c -P 16 4 "$stage/VetrOFF-Android-arm64-debug.apk"
-python3 "$root/tools/apk-size-report.py" "$stage/VetrOFF-Android-arm64-debug.apk" > "$out/apk-size-report.json"
-mv "$stage/VetrOFF-Android-arm64-debug.apk" "$out/"
+"$build_tools/apksigner" sign --ks "$key" --ks-pass env:VETROFF_STORE_PASSWORD --key-pass env:VETROFF_KEY_PASSWORD \
+    --ks-key-alias "$alias" --out "$stage/$apk" "$stage/aligned.apk"
+"$build_tools/apksigner" verify --print-certs "$stage/$apk"
+"$build_tools/zipalign" -c -P 16 4 "$stage/$apk"
+python3 "$root/tools/apk-size-report.py" "$stage/$apk" > "$out/apk-size-report.json"
+mv "$stage/$apk" "$out/"
 tar -czf "$out/sudoku-v0.5.2-1-android-source.tar.gz" --exclude=.git -C "$stage" sudoku
-echo "$out/VetrOFF-Android-arm64-debug.apk"
+echo "$out/$apk"

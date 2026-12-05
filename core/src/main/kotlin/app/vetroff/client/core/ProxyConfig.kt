@@ -19,7 +19,7 @@ object ProxyConfig {
                 .put("proxy", profile.protocol.upstreamUrl(profile.link))
             Protocol.HYSTERIA -> {
                 val socks = JSONObject().put("listen", address).put("username", USER).put("password", password)
-                JSONObject().put("server", profile.protocol.upstreamUrl(profile.link)).put("socks5", socks)
+                JSONObject().put("server", profile.protocol.upstreamUrl(HysteriaTls.effectiveLink(profile))).put("socks5", socks)
             }
             Protocol.SUDOKU -> JSONObject().put("share", profile.link).put("port", port)
             Protocol.MIERU -> {

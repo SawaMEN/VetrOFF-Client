@@ -1,10 +1,7 @@
 package app.vetroff.client
 
 import android.content.Context
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.text.TextWatcher
-import android.text.Editable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -20,7 +17,6 @@ import app.vetroff.client.core.Profiles
 import app.vetroff.client.core.ServerOrder
 import app.vetroff.client.core.ServerProbeResult
 import app.vetroff.client.core.listServers
-import kotlin.math.roundToInt
 
 internal class ServersContent(
     context: Context,
@@ -83,15 +79,11 @@ internal class ServersContent(
                 background = null
                 minHeight = dp(52)
                 setPadding(dp(12), 0, dp(4), 0)
-                addTextChangedListener(object : TextWatcher {
-                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                        query = s?.toString().orEmpty()
-                        onSearch(query)
-                        refresh()
-                    }
-                    override fun afterTextChanged(s: Editable?) = Unit
-                })
+                observeText {
+                    query = it
+                    onSearch(query)
+                    refresh()
+                }
             }, LayoutParams(0, -2, 1f))
         }
         addView(searchBox)
@@ -207,12 +199,8 @@ internal class ServersContent(
 
     private fun column() = LinearLayout(context).apply { orientation = VERTICAL }
 
-    private fun label(value: String, size: Int, color: Int, bold: Boolean = false) = TextView(context).apply {
-        text = value
-        textSize = size.toFloat()
-        setTextColor(color)
-        if (bold) setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-    }
+    private fun label(value: String, size: Int, color: Int, bold: Boolean = false) =
+        context.uiLabel(value, size, color, bold)
 
     private fun icon(resource: Int, color: Int) = ImageView(context).apply {
         setImageResource(resource)
@@ -226,5 +214,5 @@ internal class ServersContent(
         cornerRadius = dp(18).toFloat()
     }
 
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
+    private fun dp(value: Int): Int = context.px(value)
 }

@@ -62,9 +62,17 @@ object ProfileJson {
             if (strict) throw JSONException("Invalid or unsupported profile DNS")
             return null
         }
+        fun tls(key: String, valid: (String) -> Boolean): String? {
+            val value = item.opt(key)
+            if (value == null || value == JSONObject.NULL) return null
+            if (protocol == Protocol.HYSTERIA && value is String && valid(value)) return value
+            if (strict) throw JSONException("Invalid or unsupported profile TLS")
+            return null
+        }
         Profile(item.getString("id"), item.getString("name"), protocol, item.getString("link"),
             item.optString("subscription"), item.optBoolean("removedFromSubscription"), mtu,
-            dns("dns4Override", false), dns("dns6Override", true))
+            dns("dns4Override", false), dns("dns6Override", true),
+            tls("tlsSni", HysteriaTls::validSni), tls("tlsPin", HysteriaTls::validPin))
     }
 
     fun readSubscriptions(items: JSONArray): List<Subscription> = read(items) { item ->
@@ -83,6 +91,7 @@ object ProfileJson {
             .put("removedFromSubscription", it.removedFromSubscription)
             .put("mtuOverride", it.mtuOverride)
             .put("dns4Override", it.dns4Override).put("dns6Override", it.dns6Override)
+            .put("tlsSni", it.tlsSni).put("tlsPin", it.tlsPin)
     })
 
     fun writeSubscriptions(items: List<Subscription>): JSONArray = JSONArray(items.map {

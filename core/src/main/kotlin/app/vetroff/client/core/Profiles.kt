@@ -13,12 +13,16 @@ data class Profile(
     val mtuOverride: Int? = null,
     val dns4Override: String? = null,
     val dns6Override: String? = null,
+    val tlsSni: String? = null,
+    val tlsPin: String? = null,
 ) {
     init {
         require(mtuOverride == null || mtuOverride in 1280..1500)
         require(dns4Override == null || DnsAddress.valid(dns4Override, false))
         require(dns6Override == null || DnsAddress.valid(dns6Override, true))
         require(protocol != Protocol.NAIVE || (dns4Override == null && dns6Override == null))
+        require(tlsSni == null || (protocol == Protocol.HYSTERIA && HysteriaTls.validSni(tlsSni)))
+        require(tlsPin == null || (protocol == Protocol.HYSTERIA && HysteriaTls.validPin(tlsPin)))
     }
 
     fun effectiveDns(global4: String, global6: String): Pair<String, String> =
@@ -92,7 +96,9 @@ data class Profiles(
         if (original.subscription.isNotEmpty() || original !in entries) return this
         val edited = original.copy(name = name, protocol = protocol, link = link,
             dns4Override = original.dns4Override.takeUnless { protocol == Protocol.NAIVE },
-            dns6Override = original.dns6Override.takeUnless { protocol == Protocol.NAIVE })
+            dns6Override = original.dns6Override.takeUnless { protocol == Protocol.NAIVE },
+            tlsSni = original.tlsSni.takeIf { protocol == Protocol.HYSTERIA && link == original.link },
+            tlsPin = original.tlsPin.takeIf { protocol == Protocol.HYSTERIA && link == original.link })
         return copy(entries = entries.map { if (it.id == edited.id) edited else it })
     }
 
@@ -144,7 +150,9 @@ data class Profiles(
             Profile(id, it.name, it.protocol, it.link, source.id,
                 mtuOverride = old?.mtuOverride,
                 dns4Override = if (it.protocol == Protocol.NAIVE) null else old?.dns4Override,
-                dns6Override = if (it.protocol == Protocol.NAIVE) null else old?.dns6Override)
+                dns6Override = if (it.protocol == Protocol.NAIVE) null else old?.dns6Override,
+                tlsSni = if (it.protocol == Protocol.HYSTERIA) old?.tlsSni else null,
+                tlsPin = if (it.protocol == Protocol.HYSTERIA) old?.tlsPin else null)
         }
         val active = previous.values.firstOrNull { it.id == activeProfileId }
         val kept = if (active != null && refreshed.none { it.id == active.id }) {

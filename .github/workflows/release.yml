@@ -1,0 +1,75 @@
+name: Signed Android release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate version tag
+        run: |
+          version="$(python3 -c 'import xml.etree.ElementTree as E; print(E.parse("android/app/src/main/AndroidManifest.xml").getroot().attrib["{http://schemas.android.com/apk/res/android}versionName"])')"
+          test "$GITHUB_REF_NAME" = "v$version"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.2'
+          cache: false
+      - name: Install Android SDK packages
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-35" "build-tools;35.0.0" "ndk;29.0.14206865"
+      - name: Test, build and sign release APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          VETROFF_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          VETROFF_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          VETROFF_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?Configure ANDROID_KEYSTORE_BASE64}"
+          umask 077
+          key="$(mktemp "$RUNNER_TEMP/vetroff.XXXXXXXX")"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$key"
+          unset KEYSTORE_BASE64
+          VETROFF_RELEASE=1 VETROFF_RUN_CORE_TESTS=1 VETROFF_KEYSTORE="$key" ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865" bash tools/build-android.sh
+          (cd build && sha256sum VetrOFF-Android-arm64.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-release
+          path: |
+            build/VetrOFF-Android-arm64.apk
+            build/SHA256SUMS
+            build/apk-size-report.json
+            build/sudoku-v0.5.2-1-android-source.tar.gz
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-release
+          path: release
+      - name: Publish immutable release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum -c SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "VetrOFF Client $GITHUB_REF_NAME"
