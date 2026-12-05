@@ -43,9 +43,20 @@ data class Profiles(
         return copy(entries = entries.map { if (it.id == edited.id) edited else it })
     }
 
+    fun newImportEntries(imported: List<SubscriptionImport.Entry>): List<SubscriptionImport.Entry> {
+        val seen = entries.filterNot { it.removedFromSubscription }.mapTo(mutableSetOf()) {
+            importKey(it.protocol, it.link)
+        }
+        return imported.filter { seen.add(importKey(it.protocol, it.link)) }
+    }
+
+    private fun importKey(protocol: Protocol, link: String): Pair<Protocol, String> =
+        protocol to if (protocol == Protocol.NAIVE) protocol.upstreamUrl(link) else link
+
     fun importEntries(imported: List<SubscriptionImport.Entry>): Profiles {
-        val seen = entries.mapTo(mutableSetOf()) { it.link }
-        return withSelection(entries + imported.filter { seen.add(it.link) }.map {
+        val additions = newImportEntries(imported)
+        if (additions.isEmpty()) return this
+        return withSelection(entries + additions.map {
             Profile(UUID.randomUUID().toString(), it.name, it.protocol, it.link)
         })
     }
@@ -59,7 +70,7 @@ data class Profiles(
     ): Profiles {
         val existing = subscriptions.firstOrNull { it.id == source.id }
         if (existing != source && (existing != null || !allowNew)) return this
-        if (result.isNullOrEmpty() && existing == null) return this
+        if (existing == null && (result.isNullOrEmpty() || subscriptions.any { it.url == source.url })) return this
         val success = !result.isNullOrEmpty()
         val updated = source.copy(
             lastAttemptMillis = fetchedAtMillis,

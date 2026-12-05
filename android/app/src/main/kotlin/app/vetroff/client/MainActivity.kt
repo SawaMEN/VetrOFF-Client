@@ -490,8 +490,11 @@ class MainActivity : Activity() {
         if (entries.isEmpty()) content.addView(button("Добавить профиль", editable, ::addMenu))
         gap(content, 16)
         section(content, "Подписки")
+        val serverCounts = entries.asSequence().filter { it.subscription.isNotEmpty() && !it.removedFromSubscription }
+            .groupingBy { it.subscription }.eachCount()
         for (subscription in subscriptions) {
-            content.addView(row(subscription.name, subscriptionSummary(subscription), !loadingSubscription) {
+            val description = "${subscriptionSummary(subscription)}\nСерверов: ${serverCounts[subscription.id] ?: 0}"
+            content.addView(row(subscription.name, description, !loadingSubscription) {
                 subscriptionActions(subscription, editable)
             })
             gap(content, 8)
@@ -887,19 +890,41 @@ class MainActivity : Activity() {
     }
 
     private fun importText(raw: String) {
-        val value = raw.trim()
+        val value = raw.trim().removePrefix("\uFEFF").trimStart()
         if (value.length <= 65536 && SubscriptionImport.acceptsUrl(value)) {
-            subscriptionDialog(value)
+            val existing = profiles.read().subscriptions.firstOrNull { it.url == value }
+            if (existing == null) {
+                subscriptionDialog(value)
+            } else {
+                toast("Эта подписка уже добавлена.")
+                subscriptionActions(existing, !TunnelClient.status.isActive && !launching && !loadingSubscription)
+            }
             return
         }
-        val entries = SubscriptionImport.parse(value)
-        if (entries.isEmpty()) {
-            toast("Формат профиля не распознан.")
+        val batch = SubscriptionImport.parseBatch(value)
+        if (batch.entries.isEmpty()) {
+            toast(if (value.isBlank()) "Нет данных для импорта." else "Поддерживаемые профили не найдены.")
             return
         }
-        confirm("Импорт профилей", "Профилей к импорту: ${entries.size}", "Импортировать") {
-            update { it.importEntries(entries) }
+        val additions = profiles.read().newImportEntries(batch.entries)
+        val duplicates = batch.repeated + batch.entries.size - additions.size
+        val counts = additions.groupingBy { it.protocol }.eachCount()
+        val message = buildString {
+            append("Новых профилей: ${additions.size}")
+            Protocol.entries.forEach { protocol ->
+                counts[protocol]?.let { append("\n${protocol.label}: $it") }
+            }
+            append("\nДубликатов: $duplicates")
+            if (batch.unrecognized > 0) append("\nНеподдерживаемых строк: ${batch.unrecognized}")
+            if (batch.limited) append("\nДостигнут лимит профилей за один импорт.")
         }
+        AlertDialog.Builder(this).setTitle("Предпросмотр импорта").setMessage(message)
+            .setNegativeButton(if (additions.isEmpty()) "Закрыть" else "Отмена", null)
+            .apply {
+                if (additions.isNotEmpty()) setPositiveButton("Импортировать") { _, _ ->
+                    update { it.importEntries(additions) }
+                }
+            }.create().apply { setCanceledOnTouchOutside(false) }.show()
     }
 
     private fun profileDialog(profile: Profile? = null) {
@@ -954,6 +979,9 @@ class MainActivity : Activity() {
             val source = address.text.toString().trim()
             if (source.length > 65536 || !SubscriptionImport.acceptsUrl(source)) {
                 address.error = "Нужна корректная HTTPS-ссылка."
+                false
+            } else if (profiles.read().subscriptions.any { it.url == source }) {
+                address.error = "Эта подписка уже добавлена."
                 false
             } else {
                 refresh(Subscription(UUID.randomUUID().toString(),

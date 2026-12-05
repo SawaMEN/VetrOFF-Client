@@ -10,6 +10,12 @@ import javax.net.ssl.HttpsURLConnection
 
 object SubscriptionImport {
     data class Entry(val protocol: Protocol, val name: String, val link: String)
+    data class Batch(
+        val entries: List<Entry> = emptyList(),
+        val repeated: Int = 0,
+        val unrecognized: Int = 0,
+        val limited: Boolean = false,
+    )
 
     private const val MAX_BYTES = 1024 * 1024
     private const val MAX_PROFILES = 200
@@ -52,28 +58,45 @@ object SubscriptionImport {
         }
     }
 
-    fun parse(text: String): List<Entry> {
-        if (text.length > MAX_BYTES) return emptyList()
-        val body = text.trim().removePrefix("\uFEFF")
-        if (Protocol.MIERU.accepts(body)) return listOf(Entry(Protocol.MIERU, Protocol.MIERU.label, body))
-        return parseLinks(body).ifEmpty {
-            runCatching {
-                val compact = body.filterNot(Char::isWhitespace).replace('+', '-').replace('/', '_')
-                parseLinks(Base64.getUrlDecoder().decode(compact).toString(Charsets.UTF_8))
-            }.getOrDefault(emptyList())
-        }
+    fun parse(text: String): List<Entry> = parseBatch(text).entries
+
+    fun parseBatch(text: String): Batch {
+        if (text.length > MAX_BYTES) return Batch()
+        val body = text.trim().removePrefix("\uFEFF").trimStart()
+        val plain = parseBody(body)
+        if (plain.entries.isNotEmpty()) return plain
+        val compact = body.filterNot(Char::isWhitespace).replace('+', '-').replace('/', '_')
+        val decoded = runCatching { Base64.getUrlDecoder().decode(compact).toString(Charsets.UTF_8) }.getOrNull()
+        return decoded?.let(::parseBody)?.takeIf { it.entries.isNotEmpty() } ?: plain
     }
 
-    private fun parseLinks(body: String): List<Entry> =
-        body.lineSequence().map(String::trim).distinct().mapNotNull { link ->
+    private fun parseBody(body: String): Batch {
+        if (Protocol.MIERU.accepts(body)) return Batch(listOf(Entry(Protocol.MIERU, Protocol.MIERU.label, body)))
+        val entries = mutableListOf<Entry>()
+        val seen = mutableSetOf<String>()
+        var repeated = 0
+        var unrecognized = 0
+        for (line in body.lineSequence()) {
+            val link = line.trim()
+            if (link.isEmpty()) continue
             val protocol = when {
                 link.startsWith("vetroff://") -> Protocol.VETROFF
                 link.startsWith("sudoku://") -> Protocol.SUDOKU
                 link.startsWith("naive+") -> Protocol.NAIVE
                 else -> Protocol.HYSTERIA
             }
-            if (!protocol.accepts(link)) return@mapNotNull null
+            if (!protocol.accepts(link)) {
+                unrecognized++
+                continue
+            }
+            if (!seen.add(link)) {
+                repeated++
+                continue
+            }
+            if (entries.size == MAX_PROFILES) return Batch(entries, repeated, unrecognized, limited = true)
             val label = URI.create(link).fragment.orEmpty().replace(controls, "").trim().take(120)
-            Entry(protocol, label.ifEmpty { protocol.label }, link)
-        }.take(MAX_PROFILES).toList()
+            entries += Entry(protocol, label.ifEmpty { protocol.label }, link)
+        }
+        return Batch(entries, repeated, unrecognized)
+    }
 }
