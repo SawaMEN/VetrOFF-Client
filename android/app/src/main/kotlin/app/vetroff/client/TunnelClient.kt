@@ -13,6 +13,8 @@ import app.vetroff.client.core.TrafficSample
 
 /** Snapshot of the separate VPN process. Profiles and preferences stay in the application process. */
 internal object TunnelClient {
+    data class Session(val process: Long, val revision: Long)
+
     var status = ConnectionStatus.IDLE
         private set
     var activeProfileId: String? = null
@@ -21,6 +23,21 @@ internal object TunnelClient {
         private set
     private var revision = 0L
     private var process = 0L
+    val readySession: Session?
+        get() = if (status == ConnectionStatus.READY) Session(process, revision) else null
+
+    fun checkInternet(context: Context, session: Session): ActiveInternetResult {
+        val token = Bundle().apply {
+            putLong("process", session.process)
+            putLong("revision", session.revision)
+        }
+        val result = call(context, "checkInternet", token) ?: return ActiveInternetResult.Unavailable
+        return when {
+            result.getBoolean("unavailable") -> ActiveInternetResult.Unavailable
+            result.containsKey("millis") -> ActiveInternetResult.Success(result.getLong("millis"))
+            else -> ActiveInternetResult.Failed
+        }
+    }
 
     fun refresh(context: Context): Boolean {
         val state = call(context, "state") ?: return false
@@ -64,10 +81,10 @@ internal object TunnelClient {
         TunnelLog.clear()
     }
 
-    private fun call(context: Context, method: String): Bundle? = runCatching {
+    private fun call(context: Context, method: String, extras: Bundle? = null): Bundle? = runCatching {
         val uri = Uri.parse("content://${context.packageName}.tunnel-state")
         context.contentResolver.acquireUnstableContentProviderClient(uri)?.use { provider ->
-            provider.call(method, null, null)
+            provider.call(method, null, extras)
         }
     }.getOrNull()
 }
@@ -77,6 +94,7 @@ class TunnelStateProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? = when (method) {
         "state" -> TunnelService.snapshot()
+        "checkInternet" -> extras?.let { TunnelService.checkInternet(it) }
         "logs" -> Bundle().apply {
             putStringArrayList("entries", ArrayList(TunnelLog.snapshot().map { "${it.time}\t${it.level.name}\t${it.message}" }))
         }

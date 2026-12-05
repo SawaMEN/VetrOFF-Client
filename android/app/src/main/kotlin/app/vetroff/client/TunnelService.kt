@@ -159,6 +159,7 @@ class TunnelService : VpnService() {
             }
             main.post {
                 if (!closing) {
+                    activeSocks = socks
                     monitor = worker.scheduleWithFixedDelay(::checkSession, 1, 1, TimeUnit.SECONDS)
                     publish(ConnectionStatus.READY)
                     getSystemService(NotificationManager::class.java)
@@ -296,7 +297,10 @@ class TunnelService : VpnService() {
     }
 
     private fun publish(value: ConnectionStatus) {
-        if (value != ConnectionStatus.READY) traffic = null
+        if (value != ConnectionStatus.READY) {
+            activeSocks = null
+            traffic = null
+        }
         status = value
         if (!value.isActive) activeProfileId = null
         handled = true
@@ -333,7 +337,22 @@ class TunnelService : VpnService() {
             private set
         @Volatile private var handled = false
         @Volatile private var revision = 0L
+        @Volatile private var activeSocks: SocksTunnel? = null
         private val processStartedAt = SystemClock.elapsedRealtimeNanos()
+
+        internal fun checkInternet(expected: Bundle): Bundle? {
+            val expectedRevision = expected.getLong("revision", -1)
+            if (expected.getLong("process", -1) != processStartedAt) return null
+            if (status != ConnectionStatus.READY || revision != expectedRevision) return null
+            val proxy = activeSocks ?: return Bundle().apply { putBoolean("unavailable", true) }
+            val millis = try {
+                proxy.measureInternet()
+            } catch (_: Exception) {
+                null
+            }
+            if (status != ConnectionStatus.READY || revision != expectedRevision || activeSocks !== proxy) return null
+            return Bundle().apply { millis?.let { putLong("millis", it) } }
+        }
 
         internal fun snapshot() = Bundle().apply {
             putString("status", status.name)

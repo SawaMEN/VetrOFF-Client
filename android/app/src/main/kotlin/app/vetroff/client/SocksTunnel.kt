@@ -5,6 +5,7 @@ import app.vetroff.client.core.Profile
 import app.vetroff.client.core.Protocol
 import app.vetroff.client.core.ProxyConfig.HOST
 import app.vetroff.client.core.ProxyConfig.USER
+import app.vetroff.client.core.ServerLatency
 import hev.htproxy.TProxyService
 import java.io.IOException
 import java.nio.file.Files
@@ -52,6 +53,11 @@ internal class SocksTunnel private constructor(private val directory: Path) : Au
     fun trafficCounters(): LongArray? = bridge?.TProxyGetStats()
 
     fun running(): Boolean = core?.isAlive == true && bridge?.TProxyIsRunning() == true
+
+    fun measureInternet(): Long {
+        val proxy = checkNotNull(core)
+        return ServerLatency.measure(proxy.port, USER, proxy.password)
+    }
 
     override fun close() {
         try {

@@ -98,6 +98,10 @@ class MainActivity : Activity() {
     private var detailsParent = Page.PROFILES
     private var refreshProfileDetails: (() -> Unit)? = null
     private var refreshDiagnostics: (() -> Unit)? = null
+    private val internetWorker = Executors.newSingleThreadExecutor()
+    private var internetSession: TunnelClient.Session? = null
+    private var internetResult: ActiveInternetResult? = null
+    private var checkingInternet = false
     private var frozenLog: List<TunnelLog.Entry>? = null
     private var logRows: LinearLayout? = null
     private var renderedLog: List<TunnelLog.Entry>? = null
@@ -237,6 +241,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         startupSplash?.remove()
         serverProbes.close()
+        internetWorker.shutdownNow()
         worker.shutdownNow()
         super.onDestroy()
     }
@@ -1287,16 +1292,44 @@ class MainActivity : Activity() {
         open(Page.DIAGNOSTICS)
     }
 
+    private fun checkActiveInternet() {
+        val session = TunnelClient.readySession ?: return
+        if (checkingInternet) return
+        checkingInternet = true
+        internetSession = session
+        internetResult = ActiveInternetResult.Running
+        refreshDiagnostics?.invoke()
+        internetWorker.execute {
+            val result = TunnelClient.checkInternet(applicationContext, session)
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                checkingInternet = false
+                syncTunnel()
+                internetResult = result.takeIf { TunnelClient.readySession == session }
+                refreshDiagnostics?.invoke()
+            }
+        }
+    }
+
     private fun showDiagnostics(content: LinearLayout, profile: Profile?, status: ConnectionStatus, busy: Boolean) {
         section(content, "Подключение")
         val vpn = diagnosticCard(content, "Состояние VPN", statusText(status))
-        val network = diagnosticCard(content, "Сеть приложения", "")
+        val network = diagnosticCard(content, "Оценка сети Android", "")
         val protocol = profile?.protocol?.label ?: "Профиль не выбран"
         diagnosticCard(content, "Профиль", profile?.let { "${it.name} · $protocol" } ?: protocol)
         val routing = profiles.appRouting()
         val routingSummary = if (routing.mode == AppRoutingMode.ALL) routing.mode.title
             else "${routing.mode.title} · ${routing.selection.size}"
         diagnosticCard(content, "Маршрутизация приложений", routingSummary)
+        gap(content, 12)
+        section(content, "Интернет через VPN")
+        val activeInternet = diagnosticCard(content, "HTTPS через ядро текущего сеанса", "")
+        val checkInternet = Button(this).apply {
+            isAllCaps = false
+            setTextColor(palette.accent)
+            setOnClickListener { checkActiveInternet() }
+        }
+        content.addView(checkInternet)
         gap(content, 12)
         section(content, "Проверка сервера")
         val probe = diagnosticCard(content, "HTTPS-запрос через выбранный профиль", "")
@@ -1317,13 +1350,24 @@ class MainActivity : Activity() {
             refreshDiagnostics?.invoke()
             val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
             val summary = listOf("VetrOFF Client $version · Android ${Build.VERSION.RELEASE}",
-                "VPN · ${vpn.text}", "Сеть приложения · ${network.text}", "Протокол · $protocol",
-                "Маршрутизация · $routingSummary", "Проверка профиля · ${probe.text}").joinToString("\n")
+                "VPN · ${vpn.text}", "Оценка сети Android · ${network.text}", "Протокол · $protocol",
+                "Маршрутизация · $routingSummary", "Интернет через ядро · ${activeInternet.text}",
+                "Проверка профиля · ${probe.text}").joinToString("\n")
             startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
                 .putExtra(Intent.EXTRA_TEXT, summary), null))
         })
         refreshDiagnostics = {
             network.text = ConnectionDiagnostics.network(this)
+            val session = TunnelClient.readySession
+            val isVetroff = profile?.protocol == Protocol.VETROFF
+            activeInternet.text = when {
+                session == null -> "Подключите VPN, чтобы проверить Интернет."
+                isVetroff -> "Для VetroffProxy доступна проверка сервера ниже."
+                else -> ConnectionDiagnostics.internet(internetResult.takeIf { session == internetSession })
+            }
+            checkInternet.text = "Проверить интернет через VPN"
+            checkInternet.visibility = if (isVetroff) View.GONE else View.VISIBLE
+            checkInternet.isEnabled = session != null && !checkingInternet
             val result = profile?.let { serverProbes.results[it] }
             probe.text = if (profile == null) "Выберите профиль" else ConnectionDiagnostics.probe(result)
             check.text = if (serverProbes.isTesting) "Остановить проверку" else "Проверить сервер"

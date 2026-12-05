@@ -34,7 +34,7 @@ object ServerLatency {
         if (input.readByte() != 1 || input.readByte() != 0) throw IOException("SOCKS auth failed")
     }
 
-    /** Measures the first successful HTTPS status line via a temporary authenticated SOCKS listener. */
+    /** Measures the first successful HTTPS response via an authenticated SOCKS listener. */
     fun measure(port: Int, username: String, password: String): Long =
         firstAvailable { measureEndpoint(port, username, password, it) }
 
