@@ -47,6 +47,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import android.text.format.DateFormat
+import android.text.format.Formatter
 import app.vetroff.client.core.ConnectionCheckHistory
 import app.vetroff.client.core.ConnectionCheckHistory.Outcome
 import app.vetroff.client.core.ConnectionCheckHistory.Scope
@@ -60,6 +61,7 @@ import app.vetroff.client.core.ServerOrder
 import app.vetroff.client.core.ServerProbeResult
 import app.vetroff.client.core.Subscription
 import app.vetroff.client.core.SubscriptionImport
+import app.vetroff.client.core.SubscriptionInterval
 import org.json.JSONException
 import java.io.IOException
 import java.util.UUID
@@ -1073,12 +1075,38 @@ class MainActivity : Activity() {
             date != null -> "Обновлено $date"
             else -> "Ожидает обновления"
         }
-        return if (subscription.autoRefresh) update else "$update · Автообновление выключено"
+        return buildString {
+            append(update)
+            if (!subscription.autoRefresh) {
+                append("\nАвтообновление выключено")
+            } else if (subscription.interval != SubscriptionInterval.SIX_HOURS) {
+                append("\nИнтервал автообновления: ${subscription.interval.hours} ч")
+            }
+            subscription.usage?.let { usage ->
+                val remaining = usage.remainingBytes
+                val total = usage.totalBytes
+                when {
+                    remaining != null && total != null -> {
+                        val left = Formatter.formatShortFileSize(this@MainActivity, remaining)
+                        val limit = Formatter.formatShortFileSize(this@MainActivity, total)
+                        append("\nОсталось $left из $limit")
+                    }
+                    total != null && total > 0 ->
+                        append("\nЛимит: ${Formatter.formatShortFileSize(this@MainActivity, total)}")
+                    total == 0L -> append("\nТрафик без лимита")
+                }
+                usage.expiresAtSeconds?.takeIf { it > 0 }?.let { seconds ->
+                    val time = seconds * 1000
+                    val date = DateFormat.format("dd.MM.yyyy HH:mm", time)
+                    append(if (time <= System.currentTimeMillis()) "\nСрок истёк: $date" else "\nДействует до $date")
+                }
+            }
+        }
     }
 
     private fun subscriptionActions(subscription: Subscription, editable: Boolean) {
         val toggle = if (subscription.autoRefresh) "Отключить автообновление" else "Включить автообновление"
-        val actions = arrayOf("Обновить", toggle, "Поделиться подпиской")
+        val actions = arrayOf("Обновить", toggle, "Поделиться подпиской", "Интервал автообновления")
         val labels = if (editable) actions + "Удалить" else actions
         AlertDialog.Builder(this).setTitle(subscription.name).setItems(labels) { _, choice ->
             when (choice) {
@@ -1089,11 +1117,25 @@ class MainActivity : Activity() {
                     })
                 }
                 2 -> shareConfiguration(subscription.name, subscription.url, subscription.id, isSubscription = true)
-                3 -> confirm("Удалить подписку и её профили?", subscription.name) {
+                3 -> subscriptionInterval(subscription)
+                4 -> confirm("Удалить подписку и её профили?", subscription.name) {
                     if (!TunnelClient.status.isActive) update { it.deleteSubscription(subscription.id) }
                 }
             }
         }.show()
+    }
+
+    private fun subscriptionInterval(subscription: Subscription) {
+        val intervals = SubscriptionInterval.entries
+        AlertDialog.Builder(this).setTitle("Интервал автообновления")
+            .setSingleChoiceItems(intervals.map { "${it.hours} ч" }.toTypedArray(), subscription.interval.ordinal) { dialog, index ->
+                update { state ->
+                    state.copy(subscriptions = state.subscriptions.map {
+                        if (it.id == subscription.id) it.copy(interval = intervals[index]) else it
+                    })
+                }
+                dialog.dismiss()
+            }.setNegativeButton("Отмена", null).show()
     }
 
     private fun subscriptionUpdatesDialog() {
@@ -1117,14 +1159,15 @@ class MainActivity : Activity() {
         loadingSubscription = true
         render()
         worker.execute {
-            val entries = runCatching { SubscriptionImport.fetch(requested.url) }.getOrNull()
+            val result = runCatching { SubscriptionImport.fetch(requested.url) }.getOrNull()
             val time = System.currentTimeMillis()
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread
                 loadingSubscription = false
                 val changed = runCatching {
                     profiles.update {
-                        it.refreshSubscription(requested, entries, time, TunnelClient.activeProfileId, allowNew && current == null)
+                        it.refreshSubscription(requested, result?.profiles, time, TunnelClient.activeProfileId,
+                            allowNew = allowNew && current == null, usage = result?.usage)
                     }
                 }.getOrElse {
                     toast("Не удалось сохранить профили.")
@@ -1133,8 +1176,8 @@ class MainActivity : Activity() {
                 }
                 SubscriptionUpdates.reconcile(this)
                 when {
-                    entries.isNullOrEmpty() -> toast("Не удалось обновить подписку.")
-                    changed -> toast("Загружено профилей: ${entries.size}")
+                    result == null -> toast("Не удалось обновить подписку.")
+                    changed -> toast("Загружено профилей: ${result.profiles.size}")
                     else -> toast("Подписка уже изменилась.")
                 }
                 render()
@@ -1259,7 +1302,7 @@ class MainActivity : Activity() {
         content.addView(settingRow(R.drawable.native_settings, "Оформление", themeLabels[display.getInt("theme", 0)], true, ::themeDialog))
         gap(content, 8)
         content.addView(settingRow(R.drawable.native_arrow_down, "Автообновление подписок",
-            if (SubscriptionUpdates.enabled(this)) "Включено · примерно каждые 6 часов" else "Выключено",
+            if (SubscriptionUpdates.enabled(this)) "Включено · по интервалам подписок" else "Выключено",
             true, ::subscriptionUpdatesDialog))
     }
 

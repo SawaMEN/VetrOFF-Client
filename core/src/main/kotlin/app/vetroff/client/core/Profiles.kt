@@ -1,6 +1,7 @@
 package app.vetroff.client.core
 
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 data class Profile(
     val id: String,
@@ -19,7 +20,21 @@ data class Subscription(
     val lastSuccessMillis: Long = 0,
     val refreshFailed: Boolean = false,
     val autoRefresh: Boolean = true,
-)
+    val usage: SubscriptionUsage? = null,
+    val interval: SubscriptionInterval = SubscriptionInterval.SIX_HOURS,
+) {
+    fun shouldAutoRefresh(now: Long): Boolean =
+        autoRefresh && (lastAttemptMillis <= 0 || lastAttemptMillis > now ||
+            now - lastAttemptMillis >= TimeUnit.HOURS.toMillis(interval.hours.toLong()))
+}
+
+enum class SubscriptionInterval(val hours: Int) {
+    SIX_HOURS(6), TWELVE_HOURS(12), ONE_DAY(24), TWO_DAYS(48);
+
+    companion object {
+        fun fromHours(hours: Int) = entries.firstOrNull { it.hours == hours } ?: SIX_HOURS
+    }
+}
 
 data class ProfileGroup(val subscription: Subscription?, val profiles: List<Profile>, val serverCount: Int)
 
@@ -90,6 +105,7 @@ data class Profiles(
         fetchedAtMillis: Long,
         activeProfileId: String?,
         allowNew: Boolean = false,
+        usage: SubscriptionUsage? = null,
     ): Profiles {
         val existing = subscriptions.firstOrNull { it.id == source.id }
         if (existing != source && (existing != null || !allowNew)) return this
@@ -99,6 +115,7 @@ data class Profiles(
             lastAttemptMillis = fetchedAtMillis,
             lastSuccessMillis = if (success) fetchedAtMillis else source.lastSuccessMillis,
             refreshFailed = !success,
+            usage = if (success) usage else source.usage,
         )
         val nextSubscriptions = if (existing == null) subscriptions + updated else subscriptions.map {
             if (it.id == source.id) updated else it

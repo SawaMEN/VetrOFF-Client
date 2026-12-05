@@ -55,9 +55,13 @@ object ProfileJson {
     }
 
     fun readSubscriptions(items: JSONArray): List<Subscription> = read(items) { item ->
+        val usage = item.optJSONObject("usage")?.let {
+            SubscriptionUsage.of(it.optLong("upload", -1), it.optLong("download", -1),
+                it.optLong("total", -1), it.optLong("expire", -1))
+        }
         Subscription(item.getString("id"), item.getString("name"), item.getString("url"),
             item.optLong("lastAttemptMillis"), item.optLong("lastSuccessMillis"), item.optBoolean("refreshFailed"),
-            item.optBoolean("autoRefresh", true))
+            item.optBoolean("autoRefresh", true), usage, SubscriptionInterval.fromHours(item.optInt("intervalHours")))
     }
 
     fun writeProfiles(items: List<Profile>): JSONArray = JSONArray(items.map {
@@ -69,7 +73,11 @@ object ProfileJson {
     fun writeSubscriptions(items: List<Subscription>): JSONArray = JSONArray(items.map {
         JSONObject().put("id", it.id).put("name", it.name).put("url", it.url).put("autoRefresh", it.autoRefresh)
             .put("lastAttemptMillis", it.lastAttemptMillis).put("lastSuccessMillis", it.lastSuccessMillis)
-            .put("refreshFailed", it.refreshFailed)
+            .put("refreshFailed", it.refreshFailed).put("intervalHours", it.interval.hours)
+            .put("usage", it.usage?.let { usage ->
+                JSONObject().put("upload", usage.uploadBytes).put("download", usage.downloadBytes)
+                    .put("total", usage.totalBytes).put("expire", usage.expiresAtSeconds)
+            })
     })
 
     private fun <T> read(items: JSONArray, decode: (JSONObject) -> T): List<T> =

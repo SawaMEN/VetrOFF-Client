@@ -10,6 +10,7 @@ import javax.net.ssl.HttpsURLConnection
 
 object SubscriptionImport {
     data class Entry(val protocol: Protocol, val name: String, val link: String)
+    data class Response(val profiles: List<Entry>, val usage: SubscriptionUsage?)
     data class Batch(
         val entries: List<Entry> = emptyList(),
         val repeated: Int = 0,
@@ -29,7 +30,7 @@ object SubscriptionImport {
     fun fetch(
         url: String,
         openConnection: (URL) -> HttpsURLConnection = { it.openConnection() as HttpsURLConnection },
-    ): List<Entry> {
+    ): Response {
         if (!acceptsUrl(url)) throw IOException("Invalid subscription URL")
         val connection = openConnection(URI.create(url).toURL())
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25)
@@ -52,7 +53,8 @@ object SubscriptionImport {
                 }
                 data.toByteArray().toString(Charsets.UTF_8)
             }
-            return parse(text).ifEmpty { throw IOException("No supported subscription profiles") }
+            val profiles = parse(text).ifEmpty { throw IOException("No supported subscription profiles") }
+            return Response(profiles, SubscriptionUsage.parse(connection.getHeaderField("subscription-userinfo")))
         } finally {
             connection.disconnect()
         }

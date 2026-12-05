@@ -20,6 +20,7 @@ object SubscriptionUpdates {
     private const val JOB_ID = 18071
     private const val PREFERENCES = "subscription_updates"
     private const val ENABLED = "enabled"
+    private val CHECK_INTERVAL = TimeUnit.HOURS.toMillis(1)
 
     fun enabled(context: Context): Boolean =
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getBoolean(ENABLED, true)
@@ -36,11 +37,11 @@ object SubscriptionUpdates {
                 scheduler.cancel(JOB_ID)
                 true
             }
-            scheduler.getPendingJob(JOB_ID) != null -> true
+            scheduler.getPendingJob(JOB_ID)?.intervalMillis == CHECK_INTERVAL -> true
             else -> {
                 val job = JobInfo.Builder(JOB_ID, ComponentName(context, SubscriptionRefreshJob::class.java))
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                    .setPeriodic(TimeUnit.HOURS.toMillis(6))
+                    .setPeriodic(CHECK_INTERVAL)
                     .setPersisted(true)
                     .build()
                 scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS
@@ -62,7 +63,8 @@ class SubscriptionRefreshJob : JobService() {
         if (!SubscriptionUpdates.enabled(this)) return false
         val network = params.network ?: return false
         val store = ProfileStore(this)
-        val subscriptions = store.read().subscriptions.filter { it.autoRefresh }
+        val now = System.currentTimeMillis()
+        val subscriptions = store.read().subscriptions.filter { it.shouldAutoRefresh(now) }
         if (subscriptions.isEmpty()) return false
 
         running = params
@@ -80,7 +82,8 @@ class SubscriptionRefreshJob : JobService() {
                         TunnelClient.refresh(this)
                         store.update {
                             val current = if (TunnelClient.activeProfileId == null) it.pruneRemovedProfiles() else it
-                            current.refreshSubscription(source, result, time, TunnelClient.activeProfileId)
+                            current.refreshSubscription(source, result?.profiles, time, TunnelClient.activeProfileId,
+                                usage = result?.usage)
                         }
                     }.onSuccess { changed ->
                         if (changed) sendBroadcast(Intent(SubscriptionUpdates.PROFILES_CHANGED).setPackage(packageName))
