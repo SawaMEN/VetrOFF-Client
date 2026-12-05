@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.vetroff.client" android:versionCode="25" android:versionName="0.7.18">
+    package="app.vetroff.client" android:versionCode="26" android:versionName="0.7.19">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.CAMERA" />
@@ -18,6 +18,7 @@
         android:allowBackup="false" android:usesCleartextTraffic="false" android:extractNativeLibs="true">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
             android:theme="@style/LaunchTheme" android:windowSoftInputMode="adjustResize">
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -39,6 +40,17 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+        <activity android:name=".QuickVpnActivity" android:exported="false"
+            android:excludeFromRecents="true" android:taskAffinity=""
+            android:theme="@android:style/Theme.Material.Dialog.NoActionBar" />
+        <service android:name=".VpnTileService" android:exported="true"
+            android:label="VetrOFF VPN" android:icon="@drawable/native_power"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+        </service>
         <activity android:name=".QrScannerActivity" android:exported="false" android:screenOrientation="portrait" />
         <service android:name=".SubscriptionRefreshJob" android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />

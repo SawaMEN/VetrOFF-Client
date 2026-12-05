@@ -227,7 +227,9 @@ class MainActivity : Activity() {
         if (savedInstanceState == null && intent.action == Intent.ACTION_MAIN) {
             startupSplash = StartupSplash(this, frame, display.getBoolean("reduceMotion", false)).also { it.show() }
         }
-        if (savedInstanceState == null) importShared(intent)
+        if (savedInstanceState == null) {
+            if (!openLauncherShortcut(intent)) importShared(intent)
+        }
     }
 
     override fun onStart() {
@@ -268,7 +270,7 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        importShared(intent)
+        if (!openLauncherShortcut(intent)) importShared(intent)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -1012,6 +1014,19 @@ class MainActivity : Activity() {
                 finished(result)
             }
         }
+    }
+
+    private fun openLauncherShortcut(intent: Intent?): Boolean {
+        val destination = when (intent?.action) {
+            "app.vetroff.client.SHOW_SERVERS" -> Page.SERVERS
+            "app.vetroff.client.SHOW_DIAGNOSTICS" -> Page.DIAGNOSTICS
+            else -> return false
+        }
+        startupSplash?.remove()
+        if (destination == Page.DIAGNOSTICS) diagnosticsParent = Page.HOME
+        TunnelClient.refresh(this)
+        open(destination)
+        return true
     }
 
     private fun importShared(intent: Intent?) {
