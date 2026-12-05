@@ -392,6 +392,10 @@ class MainActivity : Activity() {
                 content.addView(settingRow(R.drawable.settings_layers, "Приложения",
                     if (routing.mode == AppRoutingMode.ALL) routing.mode.title else "${routing.mode.title} · ${routing.selection.size}",
                     true) { open(Page.APPS) })
+                gap(content, 8)
+                content.addView(settingRow(R.drawable.native_file, "Перенос правил приложений",
+                    "Через VPN: ${routing.included.size} · Вне VPN: ${routing.excluded.size}",
+                    !readingDocument) { routingBackupMenu(editable) })
             }
             Page.SETTINGS -> {
                 val sections = listOf(Page.PROFILES, Page.GENERAL, Page.TUNNEL, Page.DNS, Page.LOGS, Page.ABOUT)
@@ -885,10 +889,10 @@ class MainActivity : Activity() {
             }.show()
     }
 
-    private fun chooseBackupDocument(action: String, request: Int) {
+    private fun chooseBackupDocument(action: String, request: Int, filename: String = "VetrOFF-profiles.json") {
         val intent = Intent(action).addCategory(Intent.CATEGORY_OPENABLE)
         if (action == Intent.ACTION_CREATE_DOCUMENT) {
-            intent.setType("application/json").putExtra(Intent.EXTRA_TITLE, "VetrOFF-profiles.json")
+            intent.setType("application/json").putExtra(Intent.EXTRA_TITLE, filename)
         } else {
             intent.setType("*/*")
         }
@@ -896,6 +900,52 @@ class MainActivity : Activity() {
             startActivityForResult(intent, request)
         } catch (_: ActivityNotFoundException) {
             toast("Android не нашёл приложение для выбора файла.")
+        }
+    }
+
+    private fun routingBackupMenu(editable: Boolean) {
+        val actions = if (editable) arrayOf("Сохранить правила", "Восстановить из файла") else arrayOf("Сохранить правила")
+        AlertDialog.Builder(this).setTitle("Перенос правил приложений").setItems(actions) { _, choice ->
+            if (choice == 0) {
+                chooseBackupDocument(Intent.ACTION_CREATE_DOCUMENT, EXPORT_ROUTING_DOCUMENT, "VetrOFF-app-routing.json")
+            } else {
+                chooseBackupDocument(Intent.ACTION_OPEN_DOCUMENT, RESTORE_ROUTING_DOCUMENT)
+            }
+        }.setNegativeButton("Закрыть", null).show()
+    }
+
+    private fun exportRouting(uri: Uri) {
+        val routing = profiles.appRouting()
+        runDocumentTask({
+            val data = AppRoutingBackup.encode(routing)
+            contentResolver.openOutputStream(uri)?.use { it.write(data) }
+                ?: throw IOException("Could not write routing backup")
+        }) {
+            toast(if (it.isSuccess) "Правила приложений сохранены." else "Не удалось сохранить правила приложений.")
+        }
+    }
+
+    private fun restoreRouting(uri: Uri) {
+        runDocumentTask({
+            AppRoutingBackup.decode(ProfileDocument.readText(contentResolver, uri, AppRoutingBackup.MAX_BYTES))
+        }) { result ->
+            val routing = result.getOrNull()
+            if (routing == null) {
+                toast("Не удалось прочитать файл правил приложений.")
+                return@runDocumentTask
+            }
+            val summary = "${routing.mode.title}\nЧерез VPN: ${routing.included.size} · Вне VPN: ${routing.excluded.size}"
+            confirm("Заменить правила приложений?", summary, "Восстановить") {
+                TunnelClient.refresh(this)
+                if (TunnelClient.status.isActive || launching || pendingServerSwitch != null) {
+                    toast("Остановите VPN, чтобы восстановить правила приложений.")
+                } else {
+                    profiles.setAppRouting(routing)
+                    routingDraft = null
+                    render()
+                    toast("Правила приложений восстановлены.")
+                }
+            }
         }
     }
 
@@ -1380,6 +1430,8 @@ class MainActivity : Activity() {
             EXPORT_BACKUP_DOCUMENT -> if (resultCode == RESULT_OK) data?.data?.let(::exportBackup) else Unit
             RESTORE_BACKUP_DOCUMENT -> if (resultCode == RESULT_OK) data?.data?.let(::restoreBackup) else Unit
             EXPORT_CONFIG_DOCUMENT -> exportConfiguration(data?.data.takeIf { resultCode == RESULT_OK })
+            EXPORT_ROUTING_DOCUMENT -> if (resultCode == RESULT_OK) data?.data?.let(::exportRouting) else Unit
+            RESTORE_ROUTING_DOCUMENT -> if (resultCode == RESULT_OK) data?.data?.let(::restoreRouting) else Unit
         }
     }
 
@@ -1837,6 +1889,8 @@ class MainActivity : Activity() {
         const val EXPORT_BACKUP_DOCUMENT = 103
         const val RESTORE_BACKUP_DOCUMENT = 104
         const val EXPORT_CONFIG_DOCUMENT = 105
+        const val EXPORT_ROUTING_DOCUMENT = 106
+        const val RESTORE_ROUTING_DOCUMENT = 107
         val themeLabels = arrayOf("Системная", "Светлая", "Тёмная")
     }
 }
