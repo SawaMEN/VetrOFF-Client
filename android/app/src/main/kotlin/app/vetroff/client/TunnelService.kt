@@ -201,6 +201,8 @@ class TunnelService : VpnService() {
                 return
             }
             val dns = plan.dns
+            val dnsFilter = request.dnsFilterRules.isNotBlank() &&
+                app.vetroff.client.core.DnsFilterPolicy.supported(profile.protocol)
             dns.forEach { builder.addDnsServer(it) }
             if (profile.protocol != Protocol.VETROFF) {
                 socks = SocksTunnel.prepare(this, profile, { childProcess = it }) { closing }
@@ -234,7 +236,8 @@ class TunnelService : VpnService() {
             if (profile.protocol == Protocol.VETROFF) {
                 session = Androidtun.start(profile.link, descriptor.fd, settings.mtu, settings.dns4, settings.dns6, false)
             } else {
-                checkNotNull(socks).attach(profile.protocol, descriptor.fd, settings.mtu, ipv6)
+                checkNotNull(socks).attach(profile.protocol, descriptor, settings.mtu, ipv6,
+                    if (dnsFilter) request.dnsFilterRules else "", dns)
             }
             main.post {
                 if (!closing) {
@@ -243,6 +246,11 @@ class TunnelService : VpnService() {
                     appliedParameters = "MTU ${settings.mtu} · " +
                         (if (ipv6) "IPv4/IPv6" else "IPv4") +
                         "\nDNS: " + dns.joinToString(", ") +
+                        "\nDNS-фильтр: " + when {
+                            dnsFilter -> "экспериментальный UDP"
+                            request.dnsFilterRules.isNotBlank() -> "не поддерживается ядром"
+                            else -> "выключен"
+                        } +
                         "\nIP-исключения: ${routes.accepted.size} из ${routes.requested}" +
                         (if (routeWarnings.isEmpty()) "" else "\nПропущено: $routeWarnings") +
                         "\nЗапуск: ${readyAt - startedAt} мс"

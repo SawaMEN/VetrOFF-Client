@@ -14,8 +14,10 @@ import java.nio.file.Path
 internal class SocksTunnel private constructor(private val directory: Path) : AutoCloseable {
     private var core: SocksProcess? = null
     private var bridge: TProxyService? = null
+    private var relay: DnsPacketRelay? = null
 
-    fun attach(protocol: Protocol, fd: Int, mtu: Int, ipv6: Boolean) {
+    fun attach(protocol: Protocol, descriptor: android.os.ParcelFileDescriptor, mtu: Int, ipv6: Boolean,
+               dnsFilterRules: String, dns: List<String>) {
         val proxy = checkNotNull(core)
         val port = proxy.port
         val password = proxy.password
@@ -47,12 +49,24 @@ internal class SocksTunnel private constructor(private val directory: Path) : Au
         Files.write(bridgePath, bridgeConfig.toByteArray())
         val tunnel = TProxyService()
         bridge = tunnel
+        if (dnsFilterRules.isNotBlank()) {
+            val policy = app.vetroff.client.core.DnsFilterPolicy.create(dnsFilterRules)
+            val cache = app.vetroff.client.core.DnsObservationCache()
+            val handlers = dns.associate { resolver ->
+                java.net.InetAddress.getByName(resolver) to app.vetroff.client.core.DnsHandler(
+                    app.vetroff.client.core.SocksDnsExchange(port, USER, password, resolver), policy, cache)
+            }
+            relay = DnsPacketRelay.create(descriptor, mtu, handlers)
+            checkNotNull(relay).start()
+        }
+        val fd = relay?.bridgeFd ?: descriptor.fd
         if (!tunnel.TProxyStartService(bridgePath.toString(), fd)) throw IOException("Unable to start TUN bridge")
     }
 
     fun trafficCounters(): LongArray? = bridge?.TProxyGetStats()
 
-    fun running(): Boolean = core?.isAlive == true && bridge?.TProxyIsRunning() == true
+    fun running(): Boolean = core?.isAlive == true && bridge?.TProxyIsRunning() == true &&
+        relay?.running != false
 
     fun measureInternet(): Long {
         val proxy = checkNotNull(core)
@@ -68,7 +82,12 @@ internal class SocksTunnel private constructor(private val directory: Path) : Au
                 check(bridge?.TProxyStopService() != false)
                 bridge = null
             } finally {
-                directory.toFile().deleteRecursively()
+                try {
+                    relay?.close()
+                    relay = null
+                } finally {
+                    directory.toFile().deleteRecursively()
+                }
             }
         }
     }

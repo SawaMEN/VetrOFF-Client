@@ -11,6 +11,7 @@ internal data class TunnelRequest(
     val include: Boolean,
     val apps: List<String>,
     val excludedRoutes: List<app.vetroff.client.core.IpRange>,
+    val dnsFilterRules: String,
 ) {
     val autoRecover get() = settings.autoRecover
 
@@ -31,7 +32,8 @@ internal data class TunnelRequest(
                 intent.getBooleanExtra("include", false),
                 intent.getStringArrayListExtra("apps").orEmpty().distinct(),
                 app.vetroff.client.core.RouteExclusions.parse(
-                    intent.getStringArrayListExtra("excludedRoutes").orEmpty().joinToString("\n")))
+                    intent.getStringArrayListExtra("excludedRoutes").orEmpty().joinToString("\n")),
+                app.vetroff.client.core.DnsFilterPolicy.rules(intent.getStringExtra("dnsFilterRules").orEmpty()))
         }.getOrNull()
     }
 }

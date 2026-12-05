@@ -143,8 +143,12 @@ object DnsWire {
     }.getOrNull()
 
     /** Refuse a policy-blocked query without claiming the domain does not exist. */
-    fun refused(packet: ByteArray, query: Query): ByteArray = packet.copyOf(query.questionEnd).apply {
-        val flags = 0x8005 or (query.flags and 0x0110)
+    fun refused(packet: ByteArray, query: Query): ByteArray = shortReply(packet, query, 0x8005)
+    fun failure(packet: ByteArray, query: Query): ByteArray = shortReply(packet, query, 0x8002)
+    fun truncated(packet: ByteArray, query: Query): ByteArray = shortReply(packet, query, 0x8200)
+
+    private fun shortReply(packet: ByteArray, query: Query, response: Int): ByteArray = packet.copyOf(query.questionEnd).apply {
+        val flags = response or (query.flags and 0x0110)
         this[2] = (flags shr 8).toByte()
         this[3] = flags.toByte()
         for (i in 6..11) this[i] = 0

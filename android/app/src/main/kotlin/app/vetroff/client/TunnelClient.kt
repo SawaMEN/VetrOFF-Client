@@ -81,6 +81,7 @@ internal object TunnelClient {
             .putStringArrayListExtra("apps", ArrayList(routing.selection))
             .putExtra("mtu", profile.mtuOverride ?: tunnel.mtu).putExtra("dns4", dns4).putExtra("dns6", dns6)
             .putExtra("autoRecover", tunnel.autoRecover)
+            .putExtra("dnsFilterRules", store.dnsFilterRules())
             .putStringArrayListExtra("excludedRoutes", ArrayList(store.excludedRoutes().map { it.toString() }))
             .putExtra("ipv6", tunnel.ipv6 || profile.protocol == app.vetroff.client.core.Protocol.VETROFF)
     }

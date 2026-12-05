@@ -437,6 +437,11 @@ class MainActivity : Activity() {
                         if (routeCount == 0) "Выключены" else "$routeCount подсетей вне VPN",
                     editable && Build.VERSION.SDK_INT >= 33, ::routeExclusionsDialog))
                 gap(content, 8)
+                val dnsRules = TunnelSettingsStore(this).dnsFilterRules()
+                content.addView(settingRow(R.drawable.settings_dns, "Фильтр UDP DNS (эксперимент)",
+                    if (dnsRules.isBlank()) "Выключен" else "${dnsRules.lines().size} доменных правил · 3 протокола",
+                    editable, ::dnsFilterDialog))
+                gap(content, 8)
                 content.addView(settingRow(R.drawable.native_file, "Перенос правил приложений",
                     "Через VPN: ${routing.included.size} · Вне VPN: ${routing.excluded.size}",
                     !readingDocument) { routingBackupMenu(editable) })
@@ -1559,6 +1564,32 @@ class MainActivity : Activity() {
                 }
                 else -> {
                     store.saveExcludedRoutes(ranges.getOrThrow())
+                    render()
+                    true
+                }
+            }
+        }.show()
+    }
+
+    private fun dnsFilterDialog() {
+        val store = TunnelSettingsStore(this)
+        val form = form()
+        form.addView(label("Экспериментальная блокировка обычных UDP DNS-запросов к настроенным DNS через Sudoku, Hysteria2 и Mieru. Один домен или *.поддомен на строку. Пустой список отключает фильтр. TCP DNS, DoH/DoT, прямые IP, фрагменты и другие DNS не фильтруются. Это не полная блокировка сайтов. NaiveProxy и VetroffProxy не затрагиваются.", 13, palette.muted))
+        val rules = field(form, "example.org\n*.example.org", store.dnsFilterRules(), multiline = true)
+        formDialog("Фильтр UDP DNS", form, "Сохранить") {
+            val validated = runCatching { app.vetroff.client.core.DnsFilterPolicy.rules(rules.text.toString()) }
+            TunnelClient.refresh(this)
+            when {
+                validated.isFailure -> {
+                    rules.error = "Некорректный список доменов; максимум 256 правил"
+                    false
+                }
+                TunnelClient.status.isActive || launching || pendingServerSwitch != null -> {
+                    toast("Остановите VPN перед изменением фильтра.")
+                    false
+                }
+                else -> {
+                    store.saveDnsFilterRules(validated.getOrThrow())
                     render()
                     true
                 }

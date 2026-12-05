@@ -9,7 +9,7 @@ fun interface DnsExchange {
 }
 
 /**
- * Standalone DNS policy handler. Not attached to the Android TUN yet.
+ * DNS policy handler, used by the opt-in UDP packet relay.
  * All non-blocked DNS goes to the supplied tunnel transport, including DIRECT rules.
  */
 class DnsHandler(private val upstream: DnsExchange,

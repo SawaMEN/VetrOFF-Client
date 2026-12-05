@@ -36,6 +36,14 @@ internal class TunnelSettingsStore(context: Context) {
         preferences.edit().putString("excludedRoutes", validated.joinToString("\n")).apply()
     }
 
+    fun dnsFilterRules(): String = runCatching {
+        app.vetroff.client.core.DnsFilterPolicy.rules(preferences.getString("dnsFilterRules", "").orEmpty())
+    }.getOrDefault("")
+
+    fun saveDnsFilterRules(text: String) {
+        preferences.edit().putString("dnsFilterRules", app.vetroff.client.core.DnsFilterPolicy.rules(text)).apply()
+    }
+
     fun save(settings: TunnelSettings) {
         preferences.edit().putInt("mtu", settings.mtu)
             .putString("dns4", settings.dns4).putString("dns6", settings.dns6)
