@@ -18,3 +18,11 @@ if [[ ! -f "$json" ]] || ! echo "$json_sha  $json" | sha256sum --check --status;
 fi
 "$kotlin_home/bin/kotlinc" "$root/core/src/main/kotlin" -no-reflect -jvm-target 17 \
     -module-name vetroff_core -classpath "$json" -d "$out"
+
+if [[ "${VETROFF_RUN_CORE_TESTS:-0}" == 1 ]]; then
+    tests="$(mktemp -d "$cache/tests.XXXXXXXX")"
+    trap 'rm -rf "$tests"' EXIT
+    "$kotlin_home/bin/kotlinc" "$root/core/src/test/kotlin" -no-reflect -jvm-target 17 \
+        -classpath "$out:$json" -d "$tests/tests.jar"
+    "$kotlin_home/bin/kotlin" -classpath "$out:$json:$tests/tests.jar" app.vetroff.client.core.CoreRegressionKt
+fi

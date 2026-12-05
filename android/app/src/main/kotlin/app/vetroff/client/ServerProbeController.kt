@@ -25,6 +25,17 @@ internal class ServerProbeController(
     private var generation = 0
     private var job: Future<*>? = null
     private val values = mutableMapOf<Profile, ServerProbeResult>()
+    private var retainedProfiles: Set<Profile>? = null
+
+    fun retainProfiles(profiles: List<Profile>) {
+        val retained = profiles.toHashSet()
+        retainedProfiles = retained
+        values.keys.retainAll(retained)
+    }
+
+    private fun store(profile: Profile, result: ServerProbeResult) {
+        if (retainedProfiles?.contains(profile) != false) values[profile] = result
+    }
 
     val results: Map<Profile, ServerProbeResult> get() = values
     val isTesting: Boolean get() = job != null
@@ -41,7 +52,7 @@ internal class ServerProbeController(
         job = executor.submit {
             for (profile in servers) {
                 if (Thread.currentThread().isInterrupted) return@submit
-                post(current) { values[profile] = ServerProbeResult.Running }
+                post(current) { store(profile, ServerProbeResult.Running) }
                 val result = try {
                     ServerProbeResult.Success(measure(profile))
                 } catch (_: InterruptedException) {
@@ -53,7 +64,7 @@ internal class ServerProbeController(
                     ServerProbeResult.Failed
                 }
                 post(current) {
-                    values[profile] = result
+                    store(profile, result)
                     completed++
                     onResult?.invoke(result)
                 }

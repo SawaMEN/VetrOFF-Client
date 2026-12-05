@@ -114,23 +114,40 @@ class MainActivity : Activity() {
     private var renderedLog: List<TunnelLog.Entry>? = null
     private var serverSearch = ""
     private var pendingServerSwitch: String? = null
-    private val serverProbes by lazy {
+    private val probeDelegate = lazy {
         ServerProbeController(this) {
             serversContent?.refresh()
             refreshDiagnostics?.invoke()
             refreshProfileDetails?.invoke()
         }
     }
+    private val serverProbes by probeDelegate
     private val displayUpdates = Handler(Looper.getMainLooper())
+    private var screenStarted = false
     private val scheduleSubscriptions = Runnable { SubscriptionUpdates.reconcile(this) }
     private val updateTraffic = object : Runnable {
         override fun run() {
-            if (launching || TunnelClient.status.isActive) syncTunnel()
+            if (!screenStarted) return
+            if (launching || TunnelClient.status.isActive || pendingServerSwitch != null) syncTunnel()
             trafficPanel?.bind(TunnelClient.traffic.takeIf { TunnelClient.status == ConnectionStatus.READY })
-            refreshLog()
+            if (frozenLog == null) refreshLog()
             refreshDiagnostics?.invoke()
-            displayUpdates.postDelayed(this, 1000)
+            scheduleDisplayUpdate()
         }
+    }
+
+    private fun scheduleDisplayUpdate() {
+        displayUpdates.removeCallbacks(updateTraffic)
+        if (!screenStarted) return
+        val interval = when {
+            launching || TunnelClient.status.isBusy || pendingServerSwitch != null -> 1000L
+            trafficPanel != null && TunnelClient.status == ConnectionStatus.READY -> 1000L
+            logRows != null && frozenLog == null -> 1500L
+            refreshDiagnostics != null -> 2500L
+            TunnelClient.status.isActive -> 5000L
+            else -> return
+        }
+        displayUpdates.postDelayed(updateTraffic, interval)
     }
     private var page = Page.HOME
     private var pendingProfile: String? = null
@@ -147,7 +164,9 @@ class MainActivity : Activity() {
     private val events = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == SubscriptionUpdates.PROFILES_CHANGED) {
-                serversContent?.replaceProfiles(profiles.read()) ?: render()
+                val latest = profiles.read()
+                if (probeDelegate.isInitialized()) serverProbes.retainProfiles(latest.entries)
+                serversContent?.replaceProfiles(latest) ?: render()
                 return
             }
             syncTunnel()
@@ -234,6 +253,7 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        screenStarted = true
         launching = false
         val filter = IntentFilter(TunnelService.STATE_CHANGED).apply { addAction(SubscriptionUpdates.PROFILES_CHANGED) }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(events, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -242,7 +262,7 @@ class MainActivity : Activity() {
         if (!TunnelClient.status.isActive) runCatching { profiles.update { it.pruneRemovedProfiles() } }
         if (!completeServerSwitch()) render()
         displayUpdates.post(scheduleSubscriptions)
-        displayUpdates.post(updateTraffic)
+        scheduleDisplayUpdate()
     }
 
     private fun syncTunnel() {
@@ -254,6 +274,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        screenStarted = false
         displayUpdates.removeCallbacks(scheduleSubscriptions)
         displayUpdates.removeCallbacks(updateTraffic)
         unregisterReceiver(events)
@@ -262,7 +283,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         startupSplash?.remove()
-        serverProbes.close()
+        if (probeDelegate.isInitialized()) serverProbes.close()
         internetWorker.shutdownNow()
         worker.shutdownNow()
         super.onDestroy()
@@ -332,6 +353,7 @@ class MainActivity : Activity() {
         refreshProfileDetails = null
         root.removeAllViews()
         val state = profiles.read()
+        if (probeDelegate.isInitialized()) serverProbes.retainProfiles(state.entries)
         val status = TunnelClient.status
         renderedVpnStatus = status
         val busy = launching || status.isBusy || pendingServerSwitch != null
@@ -364,10 +386,12 @@ class MainActivity : Activity() {
 
         if (page == Page.APPS) {
             showAppRouting(editable)
+            scheduleDisplayUpdate()
             return
         }
         if (page == Page.LOGS) {
             showLogContent()
+            scheduleDisplayUpdate()
             return
         }
 
@@ -379,6 +403,7 @@ class MainActivity : Activity() {
             serversContent = list
             list.setPadding(dp(20), dp(12), dp(20), dp(12))
             root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+            scheduleDisplayUpdate()
             return
         }
 
@@ -421,6 +446,7 @@ class MainActivity : Activity() {
             }
         }
         if (page in listOf(Page.HOME, Page.PRIVACY, Page.SETTINGS)) root.addView(navigation())
+        scheduleDisplayUpdate()
     }
 
     private fun home(content: LinearLayout, selected: Profile?, status: ConnectionStatus, busy: Boolean, editable: Boolean) {

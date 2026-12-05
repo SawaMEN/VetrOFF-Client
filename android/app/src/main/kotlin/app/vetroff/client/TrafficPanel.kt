@@ -23,6 +23,9 @@ internal class TrafficPanel(
     private val download = metric(R.drawable.native_arrow_down, "Загрузка")
     private val upload = metric(R.drawable.native_arrow_up, "Отдача")
 
+    private var lastSample: TrafficSample? = null
+    private var bound = false
+
     init {
         val compact = resources.configuration.screenWidthDp < 300 * resources.configuration.fontScale
         orientation = if (compact) VERTICAL else HORIZONTAL
@@ -39,6 +42,9 @@ internal class TrafficPanel(
     }
 
     fun bind(sample: TrafficSample?) {
+        if (bound && lastSample == sample) return
+        bound = true
+        lastSample = sample
         show(download, sample?.receivedBytes, sample?.receivedPerSecond)
         show(upload, sample?.sentBytes, sample?.sentPerSecond)
     }

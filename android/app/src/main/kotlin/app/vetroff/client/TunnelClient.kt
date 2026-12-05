@@ -69,18 +69,44 @@ internal object TunnelClient {
             .putExtra("ipv6", tunnel.ipv6 || profile.protocol == app.vetroff.client.core.Protocol.VETROFF)
     }
 
+    private var logRevision = -1L
+    private var logProcess = Long.MIN_VALUE
+    private var remoteLog = emptyList<TunnelLog.Entry>()
+    private var localLogRevision = -1L
+    private var combinedLog = emptyList<TunnelLog.Entry>()
+
     fun logs(context: Context): List<TunnelLog.Entry> {
-        val entries = call(context, "logs")?.getStringArrayList("entries").orEmpty().mapNotNull { line ->
+        val response = call(context, "logs", Bundle().apply {
+            putLong("revision", logRevision)
+            putLong("process", logProcess)
+        })
+        var changed = false
+        if (response != null && response.containsKey("entries")) {
+            remoteLog = response.getStringArrayList("entries").orEmpty().mapNotNull { line ->
             val fields = line.split('\t', limit = 3)
             val level = TunnelLog.Level.entries.firstOrNull { it.name == fields.getOrNull(1) }
             if (fields.size == 3 && level != null) TunnelLog.Entry(fields[0], level, fields[2]) else null
         }
-        return (entries + TunnelLog.snapshot()).sortedBy { it.time }.takeLast(60)
+            logRevision = response.getLong("revision", -1)
+            logProcess = response.getLong("process", Long.MIN_VALUE)
+            changed = true
+        }
+        val (localRevision, localEntries) = TunnelLog.snapshotSince(if (changed) -1 else localLogRevision)
+        if (localEntries != null) {
+            localLogRevision = localRevision
+            combinedLog = (remoteLog + localEntries).sortedBy { it.time }.takeLast(60)
+        }
+        return combinedLog
     }
 
     fun clearLogs(context: Context) {
         call(context, "clear")
         TunnelLog.clear()
+        logRevision = -1L
+        logProcess = Long.MIN_VALUE
+        remoteLog = emptyList()
+        localLogRevision = -1L
+        combinedLog = emptyList()
     }
 
     private fun call(context: Context, method: String, extras: Bundle? = null): Bundle? = runCatching {
@@ -98,7 +124,14 @@ class TunnelStateProvider : ContentProvider() {
         "state" -> TunnelService.snapshot()
         "checkInternet" -> extras?.let { TunnelService.checkInternet(it) }
         "logs" -> Bundle().apply {
-            putStringArrayList("entries", ArrayList(TunnelLog.snapshot().map { "${it.time}\t${it.level.name}\t${it.message}" }))
+            val process = TunnelService.snapshot().getLong("process")
+            val known = if (extras != null && extras.getLong("process") == process) extras.getLong("revision", -1) else -1L
+            val (revision, entries) = TunnelLog.snapshotSince(known)
+            putLong("process", process)
+            putLong("revision", revision)
+            entries?.let { rows ->
+                putStringArrayList("entries", ArrayList(rows.map { "${it.time}\t${it.level.name}\t${it.message}" }))
+            }
         }
         "clear" -> Bundle().also { TunnelLog.clear() }
         else -> null

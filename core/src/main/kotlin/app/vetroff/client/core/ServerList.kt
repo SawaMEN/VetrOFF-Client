@@ -17,9 +17,8 @@ fun listServers(
     results: Map<Profile, ServerProbeResult>,
 ): List<Profile> {
     val term = search.trim()
-    val matching = profiles.filter {
-        term.isEmpty() || it.name.contains(term, ignoreCase = true) ||
-            it.protocol.label.contains(term, ignoreCase = true)
+    val matching = if (term.isEmpty()) profiles else profiles.filter {
+        it.name.contains(term, ignoreCase = true) || it.protocol.label.contains(term, ignoreCase = true)
     }
     return when (order) {
         ServerOrder.DEFAULT -> matching
