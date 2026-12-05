@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.vetroff.client" android:versionCode="18" android:versionName="0.7.11">
+    package="app.vetroff.client" android:versionCode="19" android:versionName="0.7.12">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.CAMERA" />

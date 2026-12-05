@@ -6,6 +6,7 @@ import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -22,6 +23,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.text.InputType
 import android.text.Editable
 import android.text.TextWatcher
@@ -48,6 +50,7 @@ import android.text.format.DateFormat
 import app.vetroff.client.core.ConnectionStatus
 import app.vetroff.client.core.Profile
 import app.vetroff.client.core.ProfileBackup
+import app.vetroff.client.core.ProfileTransfer
 import app.vetroff.client.core.Profiles
 import app.vetroff.client.core.Protocol
 import app.vetroff.client.core.ServerOrder
@@ -120,6 +123,8 @@ class MainActivity : Activity() {
     }
     private var page = Page.HOME
     private var pendingProfile: String? = null
+    private var pendingConfigExport: String? = null
+    private var exportingSubscription = false
     private var launching = false
     private var renderedVpnStatus = ConnectionStatus.IDLE
     private var loadingSubscription = false
@@ -155,6 +160,8 @@ class MainActivity : Activity() {
         profiles = ProfileStore(this)
         page = Page.entries.firstOrNull { it.name == savedInstanceState?.getString("page") } ?: Page.HOME
         pendingProfile = savedInstanceState?.getString("pendingProfile")
+        pendingConfigExport = savedInstanceState?.getString("pendingConfigExport")
+        exportingSubscription = savedInstanceState?.getBoolean("exportingSubscription") ?: false
         pendingServerSwitch = savedInstanceState?.getString("pendingServerSwitch")
         serverSearch = savedInstanceState?.getString("serverSearch").orEmpty()
         appSearch = savedInstanceState?.getString("appSearch").orEmpty()
@@ -241,6 +248,8 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("pendingProfile", pendingProfile)
+        outState.putString("pendingConfigExport", pendingConfigExport)
+        outState.putBoolean("exportingSubscription", exportingSubscription)
         outState.putString("pendingServerSwitch", pendingServerSwitch)
         outState.putString("serverSearch", serverSearch)
         outState.putString("appSearch", appSearch)
@@ -549,6 +558,14 @@ class MainActivity : Activity() {
             content.addView(button(if (status == ConnectionStatus.READY) "Переподключиться к профилю" else "Выбрать профиль",
                 !busy && !loadingSubscription && !readingDocument) { selectServer(profile) })
         }
+        content.addView(button("Поделиться профилем", true) {
+            shareConfiguration(profile.name, ProfileTransfer.text(profile), profile.id)
+        })
+        if (subscription != null) {
+            content.addView(button("Поделиться подпиской", true) {
+                shareConfiguration(subscription.name, subscription.url, subscription.id, isSubscription = true)
+            })
+        }
         if (profile.subscription.isEmpty()) {
             gap(content, 12)
             content.addView(button("Редактировать", editable) { profileDialog(profile) })
@@ -561,6 +578,108 @@ class MainActivity : Activity() {
                 }
             })
         }
+    }
+
+    private fun shareConfiguration(title: String, data: String, id: String, isSubscription: Boolean = false) {
+        val actions = arrayOf("Скопировать", "Отправить", "Показать QR-код", "Сохранить в файл")
+        val content = form()
+        content.addView(label("Конфигурация может содержать данные для подключения.", 14, palette.muted))
+        val dialog = AlertDialog.Builder(this).setTitle(title).setView(content)
+            .setNegativeButton("Закрыть", null).create()
+        val qrFits = data.length <= 2953 && data.toByteArray(Charsets.UTF_8).size <= 2953
+        val fitsAndroidMessage = data.length <= 128 * 1024
+        actions.forEachIndexed { index, action ->
+            val enabled = when (index) {
+                0, 1 -> fitsAndroidMessage
+                2 -> qrFits
+                else -> true
+            }
+            content.addView(button(action, enabled) {
+                when (index) {
+                    0 -> runCatching {
+                        val clip = ClipData.newPlainText(title, data)
+                        clip.description.extras = PersistableBundle().apply {
+                            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                        }
+                        getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+                    }.onSuccess {
+                        if (Build.VERSION.SDK_INT <= 32) toast("Конфигурация скопирована.")
+                    }.onFailure { toast("Не удалось скопировать конфигурацию.") }
+                    1 -> {
+                        try {
+                            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                                .putExtra(Intent.EXTRA_TEXT, data), title))
+                        } catch (_: ActivityNotFoundException) {
+                            toast("Android не нашёл приложение для отправки.")
+                        }
+                    }
+                    2 -> showConfigurationQr(title, data)
+                    3 -> chooseConfigurationExport(id, isSubscription, data.trimStart().startsWith("{"))
+                }
+            })
+        }
+        if (!fitsAndroidMessage) {
+            content.addView(label("Для конфигурации такого размера используйте сохранение в файл.", 13, palette.muted))
+        } else if (!qrFits) {
+            content.addView(label("Конфигурация слишком велика для QR-кода.", 13, palette.muted))
+        }
+        dialog.show()
+    }
+
+    private fun chooseConfigurationExport(id: String, isSubscription: Boolean, json: Boolean) {
+        if (readingDocument || pendingConfigExport != null) return
+        val name = if (isSubscription) "VetrOFF-subscription" else "VetrOFF-profile"
+        val extension = if (json) "json" else "txt"
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(if (json) "application/json" else "text/plain")
+            .putExtra(Intent.EXTRA_TITLE, "$name.$extension")
+        pendingConfigExport = id
+        exportingSubscription = isSubscription
+        try {
+            startActivityForResult(intent, EXPORT_CONFIG_DOCUMENT)
+        } catch (_: ActivityNotFoundException) {
+            pendingConfigExport = null
+            exportingSubscription = false
+            toast("Android не нашёл приложение для выбора файла.")
+        }
+    }
+
+    private fun exportConfiguration(uri: Uri?) {
+        val id = pendingConfigExport
+        val isSubscription = exportingSubscription
+        pendingConfigExport = null
+        exportingSubscription = false
+        if (id == null || uri == null) return
+        val snapshot = profiles.read()
+        val data = if (isSubscription) snapshot.subscriptions.firstOrNull { it.id == id }?.url
+            else snapshot.entries.firstOrNull { it.id == id }?.let(ProfileTransfer::text)
+        if (data.isNullOrBlank()) {
+            toast("Конфигурация больше недоступна.")
+            return
+        }
+        runDocumentTask({
+            contentResolver.openOutputStream(uri)?.use { it.write(data.toByteArray(Charsets.UTF_8)) }
+                ?: throw IOException("Could not write configuration")
+        }) {
+            toast(if (it.isSuccess) "Конфигурация сохранена." else "Не удалось сохранить конфигурацию.")
+        }
+    }
+
+    private fun showConfigurationQr(title: String, data: String) {
+        val bitmap = runCatching { ProfileQr.encode(data) }.getOrNull()
+        if (bitmap == null) {
+            toast("Не удалось создать QR-код. Скопируйте или отправьте конфигурацию.")
+            return
+        }
+        val content = form()
+        val image = ImageView(this).apply {
+            setImageBitmap(bitmap)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "QR-код конфигурации"
+        }
+        content.addView(image, LinearLayout.LayoutParams(-1, dp(284)))
+        AlertDialog.Builder(this).setTitle(title).setView(content)
+            .setPositiveButton("Закрыть", null).show()
     }
 
     private fun navigation(): View = LinearLayout(this).apply {
@@ -858,7 +977,8 @@ class MainActivity : Activity() {
 
     private fun subscriptionActions(subscription: Subscription, editable: Boolean) {
         val toggle = if (subscription.autoRefresh) "Отключить автообновление" else "Включить автообновление"
-        val labels = if (editable) arrayOf("Обновить", toggle, "Удалить") else arrayOf("Обновить", toggle)
+        val actions = arrayOf("Обновить", toggle, "Поделиться подпиской")
+        val labels = if (editable) actions + "Удалить" else actions
         AlertDialog.Builder(this).setTitle(subscription.name).setItems(labels) { _, choice ->
             when (choice) {
                 0 -> refresh(subscription)
@@ -867,7 +987,8 @@ class MainActivity : Activity() {
                         if (it.id == subscription.id) it.copy(autoRefresh = !it.autoRefresh) else it
                     })
                 }
-                2 -> confirm("Удалить подписку и её профили?", subscription.name) {
+                2 -> shareConfiguration(subscription.name, subscription.url, subscription.id, isSubscription = true)
+                3 -> confirm("Удалить подписку и её профили?", subscription.name) {
                     if (!TunnelClient.status.isActive) update { it.deleteSubscription(subscription.id) }
                 }
             }
@@ -1114,6 +1235,7 @@ class MainActivity : Activity() {
             SCAN_QR -> if (resultCode == RESULT_OK) data?.getStringExtra(QrScannerActivity.RESULT_QR)?.let(::importText) else Unit
             EXPORT_BACKUP_DOCUMENT -> if (resultCode == RESULT_OK) data?.data?.let(::exportBackup) else Unit
             RESTORE_BACKUP_DOCUMENT -> if (resultCode == RESULT_OK) data?.data?.let(::restoreBackup) else Unit
+            EXPORT_CONFIG_DOCUMENT -> exportConfiguration(data?.data.takeIf { resultCode == RESULT_OK })
         }
     }
 
@@ -1483,6 +1605,7 @@ class MainActivity : Activity() {
         const val SCAN_QR = 102
         const val EXPORT_BACKUP_DOCUMENT = 103
         const val RESTORE_BACKUP_DOCUMENT = 104
+        const val EXPORT_CONFIG_DOCUMENT = 105
         val themeLabels = arrayOf("Системная", "Светлая", "Тёмная")
     }
 }
