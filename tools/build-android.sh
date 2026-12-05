@@ -64,7 +64,9 @@ bash "$root/tools/build-core.sh" "$stage/vetroff-core.jar"
 "$build_tools/d8" --min-api 29 --lib "$android_jar" --output "$stage" \
     "$stage/app.jar" "$stage/resources.jar" "$stage/vetroff-core.jar" "$stage/core.jar" \
     "$kotlin_home/lib/kotlin-stdlib.jar" "$zxing"
-(cd "$stage" && zip -q unsigned.apk classes*.dex && zip -q -0 unsigned.apk lib/arm64-v8a/*.so)
+# Native libraries are extracted at install time (extractNativeLibs=true).
+# Compress the APK distribution without modifying any upstream ELF binary.
+(cd "$stage" && zip -q unsigned.apk classes*.dex && zip -q -9 unsigned.apk lib/arm64-v8a/*.so)
 "$build_tools/zipalign" -P 16 -f 4 "$stage/unsigned.apk" "$stage/aligned.apk"
 
 key="$out/debug.keystore"
@@ -75,6 +77,8 @@ fi
 "$build_tools/apksigner" sign --ks "$key" --ks-pass pass:android --key-pass pass:android \
     --out "$stage/VetrOFF-Android-arm64-debug.apk" "$stage/aligned.apk"
 "$build_tools/apksigner" verify "$stage/VetrOFF-Android-arm64-debug.apk"
+"$build_tools/zipalign" -c -P 16 4 "$stage/VetrOFF-Android-arm64-debug.apk"
+python3 "$root/tools/apk-size-report.py" "$stage/VetrOFF-Android-arm64-debug.apk" > "$out/apk-size-report.json"
 mv "$stage/VetrOFF-Android-arm64-debug.apk" "$out/"
 tar -czf "$out/sudoku-v0.5.2-1-android-source.tar.gz" --exclude=.git -C "$stage" sudoku
 echo "$out/VetrOFF-Android-arm64-debug.apk"

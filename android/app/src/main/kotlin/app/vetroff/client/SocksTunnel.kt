@@ -62,9 +62,11 @@ internal class SocksTunnel private constructor(private val directory: Path) : Au
     override fun close() {
         try {
             core?.close()
+            core = null
         } finally {
             try {
                 check(bridge?.TProxyStopService() != false)
+                bridge = null
             } finally {
                 directory.toFile().deleteRecursively()
             }

@@ -61,6 +61,7 @@ internal class SocksProcess private constructor(
 
     private fun waitForListener(child: Process, port: Int, password: String, cancelled: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
+        var delay = 50L
         while (child.isAlive && !cancelled() && System.nanoTime() < deadline) {
             try {
                 Socket().use { socket ->
@@ -72,7 +73,10 @@ internal class SocksProcess private constructor(
             } catch (_: IOException) {
                 // Wait for the process to publish its authenticated listener.
             }
-            Thread.sleep(100)
+            val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
+            if (remaining <= 0 || cancelled()) break
+            Thread.sleep(minOf(delay, remaining))
+            delay = (delay * 2).coerceAtMost(400L)
         }
         throw IOException("Protocol client did not open its local listener")
     }
@@ -84,11 +88,12 @@ internal class SocksProcess private constructor(
                 try {
                     if (!it.waitFor(1, TimeUnit.SECONDS)) {
                         it.destroyForcibly()
-                        it.waitFor(1, TimeUnit.SECONDS)
+                        if (!it.waitFor(1, TimeUnit.SECONDS)) throw IOException("Protocol client did not stop")
                     }
                 } catch (_: InterruptedException) {
                     it.destroyForcibly()
                     Thread.currentThread().interrupt()
+                    if (it.isAlive) throw IOException("Interrupted while stopping protocol client")
                 }
             }
         } finally {
@@ -110,6 +115,9 @@ internal class SocksProcess private constructor(
                 process.waitForListener(child, port, process.password, cancelled)
                 return process
             } catch (failure: Exception) {
+                runCatching { process.close() }.exceptionOrNull()?.let(failure::addSuppressed)
+                throw failure
+            } catch (failure: LinkageError) {
                 runCatching { process.close() }.exceptionOrNull()?.let(failure::addSuppressed)
                 throw failure
             }

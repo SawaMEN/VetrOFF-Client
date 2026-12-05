@@ -45,9 +45,8 @@ internal class ServersContent(
         override fun getItem(position: Int) = listed[position]
         override fun getItemId(position: Int) = position.toLong()
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
-            column().apply {
-                setPadding(0, 0, 0, dp(10))
-                addView(tile(getItem(position)))
+            ((convertView as? ServerRow) ?: ServerRow(context)).apply {
+                bind(getItem(position))
             }
     }
     private val empty = label("", 16, muted).apply { setPadding(0, dp(24), 0, 0) }
@@ -124,51 +123,77 @@ internal class ServersContent(
 
     private fun visibleServers() = listServers(profiles.entries, query, order, probes.results)
 
-    private fun tile(profile: Profile): View = LinearLayout(context).apply {
-        val selected = profile.id == profiles.selectedId
-        val result = probes.results[profile]
-        gravity = Gravity.CENTER_VERTICAL
-        background = rounded(surface, if (selected) accent else outline)
-        setPadding(dp(14), dp(6), dp(6), dp(6))
-        minimumHeight = dp(60)
-        if (selected) {
-            addView(icon(R.drawable.native_check, accent), LayoutParams(dp(19), dp(19)).apply { marginEnd = dp(8) })
-        }
-        addView(column().apply {
+    private inner class ServerRow(context: Context) : LinearLayout(context) {
+        private var boundProfile: Profile? = null
+        private val card = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(label(profile.name, 16, textColor, true))
-            val detail = if (profile.removedFromSubscription) "${profile.protocol.label} · До отключения"
-                else profile.protocol.label
-            addView(label(detail, 12, muted))
-            if (selectable) {
-                isFocusable = true
-                tag = "select:${profile.id}"
-                setOnClickListener { onSelect(profile) }
-            }
-        }, LayoutParams(0, dp(50), 1f))
-        val caption = when (result) {
-            is ServerProbeResult.Success -> "${result.millis} мс"
-            ServerProbeResult.Running -> "Проверка…"
-            ServerProbeResult.Failed -> "Тест не прошёл"
-            null -> "—"
+            setPadding(dp(14), dp(6), dp(6), dp(6))
+            minimumHeight = dp(60)
         }
-        addView(label(caption, 12, if (result == ServerProbeResult.Failed) error else muted).apply {
-            setPadding(dp(7), 0, 0, 0)
-        })
-        addView(icon(R.drawable.native_flash, accent).apply {
+        private val selectedIcon = icon(R.drawable.native_check, accent)
+        private val name = label("", 16, textColor, true)
+        private val detail = label("", 12, muted)
+        private val description = column().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(name)
+            addView(detail)
+            isFocusable = selectable
+            if (selectable) setOnClickListener {
+                boundProfile?.takeUnless { it.removedFromSubscription }?.let(onSelect)
+            }
+        }
+        private val latency = label("", 12, muted).apply { setPadding(dp(7), 0, 0, 0) }
+        private val probeIcon = icon(R.drawable.native_flash, accent).apply {
             setPadding(dp(12), dp(12), dp(12), dp(12))
-            contentDescription = "Проверить задержку. ${profile.name}"
-            tag = "probe:${profile.id}"
-            isFocusable = !probes.isTesting
-            if (!probes.isTesting) setOnClickListener { probes.start(listOf(profile)) }
-            else alpha = .45f
-        }, LayoutParams(dp(48), dp(48)))
-        addView(icon(R.drawable.native_info, muted).apply {
+            setOnClickListener {
+                if (!probes.isTesting) boundProfile?.let { probes.start(listOf(it)) }
+            }
+        }
+        private val detailsIcon = icon(R.drawable.native_info, muted).apply {
             setPadding(dp(12), dp(12), dp(12), dp(12))
-            contentDescription = "Сведения о профиле. ${profile.name}"
             isFocusable = true
-            setOnClickListener { onDetails(profile) }
-        }, LayoutParams(dp(48), dp(48)))
+            setOnClickListener { boundProfile?.let(onDetails) }
+        }
+        private val border = rounded(surface, outline)
+
+        init {
+            orientation = VERTICAL
+            setPadding(0, 0, 0, dp(10))
+            card.background = border
+            card.addView(selectedIcon, LayoutParams(dp(19), dp(19)).apply { marginEnd = dp(8) })
+            card.addView(description, LayoutParams(0, -2, 1f))
+            card.addView(latency)
+            card.addView(probeIcon, LayoutParams(dp(48), dp(48)))
+            card.addView(detailsIcon, LayoutParams(dp(48), dp(48)))
+            addView(card)
+        }
+
+        fun bind(profile: Profile) {
+            boundProfile = profile
+            val selected = profile.id == profiles.selectedId
+            val result = probes.results[profile]
+            border.setStroke(dp(1), if (selected) accent else outline)
+            selectedIcon.visibility = if (selected) View.VISIBLE else View.GONE
+            name.text = profile.name
+            detail.text = if (profile.removedFromSubscription) "${profile.protocol.label} · До отключения"
+                else profile.protocol.label
+            description.isEnabled = selectable && !profile.removedFromSubscription
+            description.isFocusable = description.isEnabled
+            description.tag = "select:${profile.id}"
+            latency.text = when (result) {
+                is ServerProbeResult.Success -> "${result.millis} мс"
+                ServerProbeResult.Running -> "Проверка…"
+                ServerProbeResult.Failed -> "Тест не прошёл"
+                null -> "—"
+            }
+            latency.setTextColor(if (result == ServerProbeResult.Failed) error else muted)
+            probeIcon.contentDescription = "Проверить задержку. ${profile.name}"
+            probeIcon.tag = "probe:${profile.id}"
+            probeIcon.isEnabled = !probes.isTesting
+            probeIcon.isFocusable = probeIcon.isEnabled
+            probeIcon.alpha = if (probeIcon.isEnabled) 1f else .45f
+            detailsIcon.contentDescription = "Сведения о профиле. ${profile.name}"
+        }
     }
 
     private fun column() = LinearLayout(context).apply { orientation = VERTICAL }

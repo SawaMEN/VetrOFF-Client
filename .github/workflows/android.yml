@@ -32,4 +32,5 @@ jobs:
           name: VetrOFF-Android-arm64-debug
           path: |
             build/VetrOFF-Android-arm64-debug.apk
+            build/apk-size-report.json
             build/sudoku-v0.5.2-1-android-source.tar.gz
