@@ -60,11 +60,12 @@ internal object TunnelClient {
     fun startIntent(context: Context, profile: Profile): Intent {
         val routing = ProfileStore(context).appRouting()
         val tunnel = TunnelSettingsStore(context).read()
+        val (dns4, dns6) = profile.effectiveDns(tunnel.dns4, tunnel.dns6)
         return Intent(context, TunnelService::class.java).putExtra(TunnelService.PROFILE, profile.id)
             .putExtra("protocol", profile.protocol.name).putExtra("link", profile.link)
             .putExtra("include", routing.mode == AppRoutingMode.INCLUDE)
             .putStringArrayListExtra("apps", ArrayList(routing.selection))
-            .putExtra("mtu", profile.mtuOverride ?: tunnel.mtu).putExtra("dns4", tunnel.dns4).putExtra("dns6", tunnel.dns6)
+            .putExtra("mtu", profile.mtuOverride ?: tunnel.mtu).putExtra("dns4", dns4).putExtra("dns6", dns6)
             .putExtra("autoRecover", tunnel.autoRecover)
             .putExtra("ipv6", tunnel.ipv6 || profile.protocol == app.vetroff.client.core.Protocol.VETROFF)
     }

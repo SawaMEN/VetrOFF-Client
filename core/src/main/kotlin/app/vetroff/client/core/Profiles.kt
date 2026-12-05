@@ -11,8 +11,18 @@ data class Profile(
     val subscription: String = "",
     val removedFromSubscription: Boolean = false,
     val mtuOverride: Int? = null,
+    val dns4Override: String? = null,
+    val dns6Override: String? = null,
 ) {
-    init { require(mtuOverride == null || mtuOverride in 1280..1500) }
+    init {
+        require(mtuOverride == null || mtuOverride in 1280..1500)
+        require(dns4Override == null || DnsAddress.valid(dns4Override, false))
+        require(dns6Override == null || DnsAddress.valid(dns6Override, true))
+        require(protocol != Protocol.NAIVE || (dns4Override == null && dns6Override == null))
+    }
+
+    fun effectiveDns(global4: String, global6: String): Pair<String, String> =
+        (dns4Override ?: global4) to (dns6Override ?: global6)
 }
 
 data class Subscription(
@@ -80,7 +90,9 @@ data class Profiles(
 
     fun editManualProfile(original: Profile, name: String, protocol: Protocol, link: String): Profiles {
         if (original.subscription.isNotEmpty() || original !in entries) return this
-        val edited = original.copy(name = name, protocol = protocol, link = link)
+        val edited = original.copy(name = name, protocol = protocol, link = link,
+            dns4Override = original.dns4Override.takeUnless { protocol == Protocol.NAIVE },
+            dns6Override = original.dns6Override.takeUnless { protocol == Protocol.NAIVE })
         return copy(entries = entries.map { if (it.id == edited.id) edited else it })
     }
 
@@ -128,8 +140,11 @@ data class Profiles(
         val previous = entries.filter { it.subscription == source.id }.associateBy { it.link }
         val refreshed = result.distinctBy { it.link }.map {
             val id = previous[it.link]?.id ?: UUID.randomUUID().toString()
+            val old = previous[it.link]
             Profile(id, it.name, it.protocol, it.link, source.id,
-                mtuOverride = previous[it.link]?.mtuOverride)
+                mtuOverride = old?.mtuOverride,
+                dns4Override = if (it.protocol == Protocol.NAIVE) null else old?.dns4Override,
+                dns6Override = if (it.protocol == Protocol.NAIVE) null else old?.dns6Override)
         }
         val active = previous.values.firstOrNull { it.id == activeProfileId }
         val kept = if (active != null && refreshed.none { it.id == active.id }) {

@@ -14,7 +14,6 @@ import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.net.VpnService
@@ -24,8 +23,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
 import android.text.InputType
-import android.text.Editable
-import android.text.TextWatcher
 import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
 import android.view.View
@@ -550,7 +547,7 @@ class MainActivity : Activity() {
         val active = profiles.read().let { state ->
             state.entries.firstOrNull { it.id == TunnelClient.activeProfileId } ?: state.selected
         }
-        shortcut(Page.DNS, if (active?.protocol == Protocol.NAIVE) "Встроенный DNS NaiveProxy" else settings.dns4)
+        shortcut(Page.DNS, if (active?.protocol == Protocol.NAIVE) "Встроенный DNS NaiveProxy" else active?.dns4Override ?: settings.dns4)
         shortcut(Page.APPS, profiles.appRouting().mode.title)
         shortcut(Page.GENERAL, themeLabels[selectedTheme()])
         panel.addView(button("Закрыть", true, dialog::dismiss))
@@ -641,6 +638,17 @@ class MainActivity : Activity() {
             profileMtuDialog(profile)
         })
         gap(content, 8)
+        val global = TunnelSettingsStore(this).read()
+        val (dns4, dns6) = profile.effectiveDns(global.dns4, global.dns6)
+        val customDns = profile.protocol != Protocol.NAIVE
+        val useIpv6 = global.ipv6 || profile.protocol == Protocol.VETROFF
+        val dnsDescription = if (!customDns) "Встроенный DNS NaiveProxy" else
+            "IPv4: $dns4 · " + (if (profile.dns4Override == null) "общий" else "свой") +
+                "\nIPv6: " + (if (useIpv6) "$dns6 · " + (if (profile.dns6Override == null) "общий" else "свой")
+                else "не используется")
+        content.addView(settingRow(R.drawable.settings_dns, "DNS профиля", dnsDescription,
+            editable && customDns && !profile.removedFromSubscription) { profileDnsDialog(profile) })
+        gap(content, 8)
         val measurement = diagnosticCard(content, "Проверка сервера", "")
         val check = Button(this).apply {
             isAllCaps = false
@@ -706,6 +714,49 @@ class MainActivity : Activity() {
                     if (it.id == profile.id && !it.removedFromSubscription) it.copy(mtuOverride = mtu) else it
                 }) }
                 true
+            }
+        }.show()
+    }
+
+    private fun profileDnsDialog(profile: Profile) {
+        if (profile.protocol == Protocol.NAIVE) return
+        val settings = TunnelSettingsStore(this).read()
+        val form = form()
+        form.addView(label("Пустое поле наследует общий DNS. Изменения действуют после следующего подключения.", 13, palette.muted))
+        val ipv4 = field(form, "IPv4 · ${settings.dns4}", profile.dns4Override.orEmpty())
+        val ipv6 = field(form, "IPv6 · ${settings.dns6}", profile.dns6Override.orEmpty())
+        if (!settings.ipv6 && profile.protocol != Protocol.VETROFF) {
+            form.addView(label("IPv6 DNS сохранится, но не используется в режиме только IPv4.", 13, palette.muted))
+        }
+        formDialog("DNS профиля", form, "Сохранить") {
+            val dns4 = ipv4.text.toString().trim().ifEmpty { null }
+            val dns6 = ipv6.text.toString().trim().ifEmpty { null }
+            TunnelClient.refresh(this)
+            when {
+                dns4 != null && !TunnelSettings.validDns(dns4, false) -> {
+                    ipv4.error = "Введите числовой адрес IPv4"
+                    false
+                }
+                dns6 != null && !TunnelSettings.validDns(dns6, true) -> {
+                    ipv6.error = "Введите числовой адрес IPv6"
+                    false
+                }
+                TunnelClient.status.isActive || launching || loadingSubscription || readingDocument -> {
+                    toast("Остановите VPN перед изменением профиля.")
+                    false
+                }
+                else -> {
+                    val current = profiles.read().entries.firstOrNull { it.id == profile.id }
+                    if (current == null || current.removedFromSubscription || current.protocol == Protocol.NAIVE) {
+                        toast("Профиль больше недоступен.")
+                        false
+                    } else {
+                        update { state -> state.copy(entries = state.entries.map {
+                            if (it.id == current.id) it.copy(dns4Override = dns4, dns6Override = dns6) else it
+                        }) }
+                        true
+                    }
+                }
             }
         }.show()
     }
@@ -1774,13 +1825,7 @@ class MainActivity : Activity() {
         alpha = if (enabled) 1f else .55f
     }
 
-    private fun EditText.observeText(change: (String) -> Unit) {
-        addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = change(s?.toString().orEmpty())
-            override fun afterTextChanged(s: Editable?) = Unit
-        })
-    }
+
 
     private fun section(parent: LinearLayout, title: String) {
         parent.addView(label(title, 16, palette.accent, true))
@@ -1837,12 +1882,8 @@ class MainActivity : Activity() {
         setOnClickListener { click() }
     }
 
-    private fun label(value: String, size: Int, color: Int, bold: Boolean = false) = TextView(this).apply {
-        text = value
-        textSize = size.toFloat()
-        setTextColor(color)
-        if (bold) setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-    }
+    private fun label(value: String, size: Int, color: Int, bold: Boolean = false) =
+        uiLabel(value, size, color, bold)
 
     private fun TextView.centered() = apply { gravity = Gravity.CENTER }
 
@@ -1858,7 +1899,7 @@ class MainActivity : Activity() {
     private fun gap(parent: LinearLayout, height: Int) =
         parent.addView(View(this), LinearLayout.LayoutParams(1, dp(height)))
 
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
+    private fun dp(value: Int) = px(value)
 
     private fun toast(value: String) = Toast.makeText(this, value, Toast.LENGTH_SHORT).show()
 

@@ -1,26 +1,14 @@
 package app.vetroff.client
 
 import android.content.Context
-import android.net.InetAddresses
-import java.net.Inet4Address
-import java.net.Inet6Address
+import app.vetroff.client.core.DnsAddress
 
 internal data class TunnelSettings(val mtu: Int, val dns4: String, val dns6: String, val autoRecover: Boolean = false, val ipv6: Boolean = true) {
     companion object {
         val MTU_RANGE = 1280..1500
         val DEFAULT = TunnelSettings(1500, "9.9.9.9", "2620:fe::fe")
 
-        fun validDns(value: String, ipv6: Boolean): Boolean {
-            if ('%' in value) return false
-            val address = try {
-                InetAddresses.parseNumericAddress(value)
-            } catch (_: IllegalArgumentException) {
-                return false
-            }
-            val familyMatches = if (ipv6) address is Inet6Address else address is Inet4Address
-            return familyMatches && !address.isAnyLocalAddress && !address.isLoopbackAddress &&
-                !address.isMulticastAddress && !address.isLinkLocalAddress
-        }
+        fun validDns(value: String, ipv6: Boolean): Boolean = DnsAddress.valid(value, ipv6)
     }
 }
 

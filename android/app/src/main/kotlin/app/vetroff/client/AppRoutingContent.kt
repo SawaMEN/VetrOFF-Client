@@ -3,9 +3,6 @@ package app.vetroff.client
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
-import android.graphics.Typeface
-import android.text.Editable
-import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -20,8 +17,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.Spinner
-import android.widget.TextView
-import kotlin.math.roundToInt
 
 internal class AppRoutingContent(
     context: Context,
@@ -146,19 +141,9 @@ internal class AppRoutingContent(
     }
 
     private fun column() = LinearLayout(context).apply { orientation = VERTICAL }
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
+    private fun dp(value: Int) = context.px(value)
     private fun fixed(width: Int, height: Int) = LayoutParams(dp(width), dp(height))
-    private fun label(value: String, size: Int, color: Int, bold: Boolean = false) = TextView(context).apply {
-        text = value
-        textSize = size.toFloat()
-        setTextColor(color)
-        if (bold) setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-    }
-    private fun EditText.observeText(change: (String) -> Unit) {
-        addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = change(s?.toString().orEmpty())
-            override fun afterTextChanged(s: Editable?) = Unit
-        })
-    }
+    private fun label(value: String, size: Int, color: Int, bold: Boolean = false) =
+        context.uiLabel(value, size, color, bold)
+
 }

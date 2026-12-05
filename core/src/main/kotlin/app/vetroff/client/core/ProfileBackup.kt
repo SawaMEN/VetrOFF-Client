@@ -55,8 +55,16 @@ object ProfileJson {
         if (strict && rawMtu != null && rawMtu != JSONObject.NULL && mtu == null) {
             throw JSONException("Invalid profile MTU")
         }
+        fun dns(key: String, ipv6: Boolean): String? {
+            val value = item.opt(key)
+            if (value == null || value == JSONObject.NULL) return null
+            if (value is String && DnsAddress.valid(value, ipv6) && protocol != Protocol.NAIVE) return value
+            if (strict) throw JSONException("Invalid or unsupported profile DNS")
+            return null
+        }
         Profile(item.getString("id"), item.getString("name"), protocol, item.getString("link"),
-            item.optString("subscription"), item.optBoolean("removedFromSubscription"), mtu)
+            item.optString("subscription"), item.optBoolean("removedFromSubscription"), mtu,
+            dns("dns4Override", false), dns("dns6Override", true))
     }
 
     fun readSubscriptions(items: JSONArray): List<Subscription> = read(items) { item ->
@@ -74,6 +82,7 @@ object ProfileJson {
             .put("link", it.link).put("subscription", it.subscription)
             .put("removedFromSubscription", it.removedFromSubscription)
             .put("mtuOverride", it.mtuOverride)
+            .put("dns4Override", it.dns4Override).put("dns6Override", it.dns6Override)
     })
 
     fun writeSubscriptions(items: List<Subscription>): JSONArray = JSONArray(items.map {
