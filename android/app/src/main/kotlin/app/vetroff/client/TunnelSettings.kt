@@ -26,6 +26,16 @@ internal class TunnelSettingsStore(context: Context) {
         )
     }
 
+    fun excludedRoutes(): List<app.vetroff.client.core.IpRange> = runCatching {
+        app.vetroff.client.core.RouteExclusions.parse(preferences.getString("excludedRoutes", "").orEmpty())
+    }.getOrDefault(emptyList())
+
+    fun saveExcludedRoutes(ranges: List<app.vetroff.client.core.IpRange>) {
+        val text = ranges.joinToString("\n")
+        val validated = app.vetroff.client.core.RouteExclusions.parse(text)
+        preferences.edit().putString("excludedRoutes", validated.joinToString("\n")).apply()
+    }
+
     fun save(settings: TunnelSettings) {
         preferences.edit().putInt("mtu", settings.mtu)
             .putString("dns4", settings.dns4).putString("dns6", settings.dns6)

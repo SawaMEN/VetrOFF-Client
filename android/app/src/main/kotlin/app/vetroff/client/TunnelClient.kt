@@ -25,6 +25,8 @@ internal object TunnelClient {
         private set
     var lockdown = false
         private set
+    var appliedParameters: String? = null
+        private set
     private var revision = 0L
     private var process = 0L
     val readySession: Session?
@@ -58,6 +60,7 @@ internal object TunnelClient {
         process = nextProcess
         status = ConnectionStatus.entries.firstOrNull { it.name == state.getString("status") } ?: ConnectionStatus.IDLE
         activeProfileId = state.getString("profile")
+        appliedParameters = state.getString("appliedParameters")
         traffic = if (state.containsKey("rx")) TrafficSample(state.getLong("rx"), state.getLong("tx"),
             state.getLong("rx_rate", -1).takeIf { it >= 0 }, state.getLong("tx_rate", -1).takeIf { it >= 0 }) else null
         if (previous == ConnectionStatus.STOPPING && status == ConnectionStatus.IDLE && !state.getBoolean("handled")) {
@@ -68,7 +71,8 @@ internal object TunnelClient {
 
     fun startIntent(context: Context, profile: Profile): Intent {
         val routing = ProfileStore(context).appRouting()
-        val tunnel = TunnelSettingsStore(context).read()
+        val store = TunnelSettingsStore(context)
+        val tunnel = store.read()
         val (dns4, dns6) = profile.effectiveDns(tunnel.dns4, tunnel.dns6)
         return Intent(context, TunnelService::class.java).putExtra(TunnelService.PROFILE, profile.id)
             .putExtra("protocol", profile.protocol.name)
@@ -77,6 +81,7 @@ internal object TunnelClient {
             .putStringArrayListExtra("apps", ArrayList(routing.selection))
             .putExtra("mtu", profile.mtuOverride ?: tunnel.mtu).putExtra("dns4", dns4).putExtra("dns6", dns6)
             .putExtra("autoRecover", tunnel.autoRecover)
+            .putStringArrayListExtra("excludedRoutes", ArrayList(store.excludedRoutes().map { it.toString() }))
             .putExtra("ipv6", tunnel.ipv6 || profile.protocol == app.vetroff.client.core.Protocol.VETROFF)
     }
 

@@ -431,6 +431,12 @@ class MainActivity : Activity() {
                     if (routing.mode == AppRoutingMode.ALL) routing.mode.title else "${routing.mode.title} · ${routing.selection.size}",
                     true) { open(Page.APPS) })
                 gap(content, 8)
+                val routeCount = TunnelSettingsStore(this).excludedRoutes().size
+                content.addView(settingRow(R.drawable.settings_layers, "IP-исключения",
+                    if (Build.VERSION.SDK_INT < 33) "Требуется Android 13+" else
+                        if (routeCount == 0) "Выключены" else "$routeCount подсетей вне VPN",
+                    editable && Build.VERSION.SDK_INT >= 33, ::routeExclusionsDialog))
+                gap(content, 8)
                 content.addView(settingRow(R.drawable.native_file, "Перенос правил приложений",
                     "Через VPN: ${routing.included.size} · Вне VPN: ${routing.excluded.size}",
                     !readingDocument) { routingBackupMenu(editable) })
@@ -1533,6 +1539,33 @@ class MainActivity : Activity() {
         if (permission == null) startTunnel() else startActivityForResult(permission, VPN_PERMISSION)
     }
 
+    private fun routeExclusionsDialog() {
+        if (Build.VERSION.SDK_INT < 33) return
+        val store = TunnelSettingsStore(this)
+        val form = form()
+        form.addView(label("Указанные IP-подсети будут идти напрямую, вне VPN. Одна CIDR на строку (например 192.168.1.0/24). Пустой список отключает исключения. При системной блокировке, пересечении с DNS или выключенном IPv6 соответствующие правила не применяются. Это не маршрутизация по доменам.", 13, palette.muted))
+        val field = field(form, "IP/CIDR", store.excludedRoutes().joinToString("\n"), multiline = true)
+        formDialog("IP-исключения", form, "Сохранить") {
+            val ranges = runCatching { app.vetroff.client.core.RouteExclusions.parse(field.text.toString()) }
+            TunnelClient.refresh(this)
+            when {
+                ranges.isFailure -> {
+                    field.error = "Некорректная или служебная подсеть; максимум 128 CIDR"
+                    false
+                }
+                TunnelClient.status.isActive || launching || pendingServerSwitch != null -> {
+                    toast("Остановите VPN перед изменением маршрутов.")
+                    false
+                }
+                else -> {
+                    store.saveExcludedRoutes(ranges.getOrThrow())
+                    render()
+                    true
+                }
+            }
+        }.show()
+    }
+
     private fun vpnSystemSettings() {
         AlertDialog.Builder(this).setTitle("Защита от утечек")
             .setMessage("В системных настройках VPN выберите VetrOFF Client, включите постоянный VPN и блокировку соединений без VPN. Если профиль не работает, Android может полностью заблокировать доступ в Интернет. Исключённые из VPN приложения тоже могут быть заблокированы. Для отключения защиты вернитесь в настройки Android. Сначала добавьте и проверьте профиль.")
@@ -1631,6 +1664,7 @@ class MainActivity : Activity() {
         val routingSummary = if (routing.mode == AppRoutingMode.ALL) routing.mode.title
             else "${routing.mode.title} · ${routing.selection.size}"
         diagnosticCard(content, "Маршрутизация приложений", routingSummary)
+        val applied = diagnosticCard(content, "Параметры запущенного TUN", TunnelClient.appliedParameters ?: "Нет активного туннеля")
         gap(content, 12)
         section(content, "Интернет через VPN")
         val activeInternet = diagnosticCard(content, "HTTPS через ядро текущего сеанса", "")
@@ -1671,13 +1705,14 @@ class MainActivity : Activity() {
             val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
             val summary = listOf("VetrOFF Client $version · Android ${Build.VERSION.RELEASE}",
                 "VPN · ${vpn.text}", "Оценка сети Android · ${network.text}", "Протокол · $protocol",
-                "Маршрутизация · $routingSummary", "Интернет через ядро · ${activeInternet.text}",
+                "Маршрутизация · $routingSummary", "TUN · ${applied.text}", "Интернет через ядро · ${activeInternet.text}",
                 "Проверка профиля · ${probe.text}").joinToString("\n")
             startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
                 .putExtra(Intent.EXTRA_TEXT, summary), null))
         })
         refreshDiagnostics = {
             network.text = ConnectionDiagnostics.network(this)
+            applied.text = TunnelClient.appliedParameters ?: "Нет активного туннеля"
             val session = TunnelClient.readySession
             val isVetroff = profile?.protocol == Protocol.VETROFF
             activeInternet.text = when {

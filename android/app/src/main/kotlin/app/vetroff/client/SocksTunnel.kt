@@ -15,7 +15,7 @@ internal class SocksTunnel private constructor(private val directory: Path) : Au
     private var core: SocksProcess? = null
     private var bridge: TProxyService? = null
 
-    fun attach(protocol: Protocol, fd: Int, mtu: Int) {
+    fun attach(protocol: Protocol, fd: Int, mtu: Int, ipv6: Boolean) {
         val proxy = checkNotNull(core)
         val port = proxy.port
         val password = proxy.password
@@ -24,7 +24,7 @@ internal class SocksTunnel private constructor(private val directory: Path) : Au
               name: vetroff
               mtu: $mtu
               ipv4: 198.18.0.1
-              ipv6: 'fd00:1822::1'
+              ${if (ipv6) "ipv6: 'fd00:1822::1'" else "# IPv6 disabled"}
             socks5:
               address: $HOST
               port: $port

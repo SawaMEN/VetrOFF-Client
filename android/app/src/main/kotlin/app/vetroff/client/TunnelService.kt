@@ -185,6 +185,7 @@ class TunnelService : VpnService() {
                 failTunnel("Нет разрешения Android на запуск VPN")
                 return
             }
+            val startedAt = SystemClock.elapsedRealtime()
             val settings = request.settings
             val ipv6 = settings.ipv6
             val builder = Builder().setSession("VetrOFF").setMtu(settings.mtu).setBlocking(false)
@@ -196,15 +197,21 @@ class TunnelService : VpnService() {
                 failTunnel("Для режима «Только выбранные через VPN» нет установленных приложений")
                 return
             }
+            val dns = if (profile.protocol == Protocol.NAIVE) listOf(SocksTunnel.NAIVE_DNS)
+                else if (ipv6) listOf(settings.dns4, settings.dns6) else listOf(settings.dns4)
+            dns.forEach { builder.addDnsServer(it) }
+            val excluded = app.vetroff.client.core.RouteExclusions.effective(request.excludedRoutes, ipv6, dns,
+                android.os.Build.VERSION.SDK_INT >= 33, isLockdownEnabled)
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                excluded.forEach { builder.excludeRoute(android.net.IpPrefix(it.address, it.length)) }
+            }
+            if (excluded.size != request.excludedRoutes.size) {
+                TunnelLog.add("Часть IP-исключений не применяется: версия Android, блокировка, DNS или отключённый IPv6")
+            }
             if (profile.protocol != Protocol.VETROFF) {
                 socks = SocksTunnel.prepare(this, profile, { childProcess = it }) { closing }
             }
             if (closing) return
-            if (profile.protocol == Protocol.NAIVE) builder.addDnsServer(SocksTunnel.NAIVE_DNS)
-            else {
-                builder.addDnsServer(settings.dns4)
-                if (ipv6) builder.addDnsServer(settings.dns6)
-            }
             val descriptor = builder.establish()
             if (descriptor == null) {
                 failTunnel("Android не создал VPN-интерфейс")
@@ -215,12 +222,17 @@ class TunnelService : VpnService() {
             if (profile.protocol == Protocol.VETROFF) {
                 session = Androidtun.start(profile.link, descriptor.fd, settings.mtu, settings.dns4, settings.dns6, false)
             } else {
-                checkNotNull(socks).attach(profile.protocol, descriptor.fd, settings.mtu)
+                checkNotNull(socks).attach(profile.protocol, descriptor.fd, settings.mtu, ipv6)
             }
             main.post {
                 if (!closing) {
                     everReady = true
                     readyAt = SystemClock.elapsedRealtime()
+                    appliedParameters = "MTU ${settings.mtu} · " +
+                        (if (ipv6) "IPv4/IPv6" else "IPv4") +
+                        "\nDNS: " + dns.joinToString(", ") +
+                        "\nIP-исключения: ${excluded.size} из ${request.excludedRoutes.size}" +
+                        "\nЗапуск: ${readyAt - startedAt} мс"
                     activeSocks = socks
                     monitor = worker.scheduleWithFixedDelay(::checkSession, 1, 1, TimeUnit.SECONDS)
                     publish(ConnectionStatus.READY)
@@ -449,6 +461,7 @@ class TunnelService : VpnService() {
         if (value != ConnectionStatus.READY) {
             activeSocks = null
             traffic = null
+            appliedParameters = null
         }
         status = value
         if (!value.isActive) activeProfileId = null
@@ -486,6 +499,7 @@ class TunnelService : VpnService() {
             private set
         @Volatile var status = ConnectionStatus.IDLE
             private set
+        @Volatile private var appliedParameters: String? = null
         @Volatile private var systemAlwaysOn = false
         @Volatile private var systemLockdown = false
         @Volatile private var handled = false
@@ -513,6 +527,7 @@ class TunnelService : VpnService() {
             putBoolean("handled", handled)
             putBoolean("alwaysOn", systemAlwaysOn)
             putBoolean("lockdown", systemLockdown)
+            putString("appliedParameters", appliedParameters)
             putLong("revision", revision)
             putLong("process", processStartedAt)
             traffic?.let {
