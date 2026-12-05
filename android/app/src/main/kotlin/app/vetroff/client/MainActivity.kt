@@ -47,6 +47,9 @@ import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import android.text.format.DateFormat
+import app.vetroff.client.core.ConnectionCheckHistory
+import app.vetroff.client.core.ConnectionCheckHistory.Outcome
+import app.vetroff.client.core.ConnectionCheckHistory.Scope
 import app.vetroff.client.core.ConnectionStatus
 import app.vetroff.client.core.Profile
 import app.vetroff.client.core.ProfileBackup
@@ -94,6 +97,8 @@ class MainActivity : Activity() {
     private var logParent = Page.HOME
     private var diagnosticsParent = Page.HOME
     private var profilesParent = Page.HOME
+    private var profileSearch = ""
+    private var quickSettingsDestination: Page? = null
     private var detailsProfileId: String? = null
     private var detailsParent = Page.PROFILES
     private var refreshProfileDetails: (() -> Unit)? = null
@@ -136,6 +141,7 @@ class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
 
     private val display by lazy { getSharedPreferences("display", MODE_PRIVATE) }
+    private val diagnosticHistory by lazy { getSharedPreferences("diagnostic-history", MODE_PRIVATE) }
     private val events = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == SubscriptionUpdates.PROFILES_CHANGED) {
@@ -168,6 +174,8 @@ class MainActivity : Activity() {
         exportingSubscription = savedInstanceState?.getBoolean("exportingSubscription") ?: false
         pendingServerSwitch = savedInstanceState?.getString("pendingServerSwitch")
         serverSearch = savedInstanceState?.getString("serverSearch").orEmpty()
+        profileSearch = savedInstanceState?.getString("profileSearch").orEmpty()
+        quickSettingsDestination = Page.entries.firstOrNull { it.name == savedInstanceState?.getString("quickSettingsDestination") }
         appSearch = savedInstanceState?.getString("appSearch").orEmpty()
         hideSystemApps = savedInstanceState?.getBoolean("hideSystemApps") ?: false
         logParent = when (savedInstanceState?.getString("logParent")) {
@@ -257,6 +265,8 @@ class MainActivity : Activity() {
         outState.putBoolean("exportingSubscription", exportingSubscription)
         outState.putString("pendingServerSwitch", pendingServerSwitch)
         outState.putString("serverSearch", serverSearch)
+        outState.putString("profileSearch", profileSearch)
+        outState.putString("quickSettingsDestination", quickSettingsDestination?.name)
         outState.putString("appSearch", appSearch)
         outState.putBoolean("hideSystemApps", hideSystemApps)
         outState.putString("logParent", logParent.name)
@@ -274,6 +284,10 @@ class MainActivity : Activity() {
     }
 
     override fun onBackPressed() {
+        if (page == quickSettingsDestination) {
+            open(Page.HOME)
+            return
+        }
         when (page) {
             Page.HOME -> super.onBackPressed()
             Page.APPS -> open(Page.PRIVACY)
@@ -287,6 +301,7 @@ class MainActivity : Activity() {
     }
 
     private fun open(destination: Page) {
+        if (destination != quickSettingsDestination) quickSettingsDestination = null
         if (page == Page.APPS && destination != Page.APPS) routingDraft = null
         if (destination == Page.PROFILES && page != Page.PROFILES && page != Page.PROFILE_DETAILS) profilesParent = page
         if (destination != Page.PROFILE_DETAILS) detailsProfileId = null
@@ -361,7 +376,7 @@ class MainActivity : Activity() {
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         when (page) {
             Page.HOME -> home(content, state.selected, status, busy, editable)
-            Page.PROFILES -> showProfiles(content, state.entries, state.selectedId, state.subscriptions, editable)
+            Page.PROFILES -> showProfiles(content, state, editable)
             Page.PROFILE_DETAILS -> showProfileDetails(content, state, status, busy, editable)
             Page.SERVERS, Page.APPS, Page.LOGS -> Unit
             Page.ABOUT -> showAbout(content)
@@ -478,32 +493,73 @@ class MainActivity : Activity() {
     }
 
     private fun quickSettings() {
-        val destinations = listOf(Page.TUNNEL, Page.DNS, Page.APPS, Page.GENERAL)
-        AlertDialog.Builder(this).setTitle("Быстрые настройки")
-            .setItems(destinations.map { it.title }.toTypedArray()) { _, index -> open(destinations[index]) }
-            .setNegativeButton("Закрыть", null).show()
+        val dialog = Dialog(this)
+        val panel = form().apply {
+            setPadding(dp(16), dp(16), dp(16), dp(20))
+            addView(label("Быстрые настройки", 20, palette.text, true))
+            gap(this, 12)
+        }
+        val settings = TunnelSettingsStore(this).read()
+        fun shortcut(destination: Page, description: String) {
+            panel.addView(settingRow(destination.icon, destination.title, description, true) {
+                dialog.dismiss()
+                quickSettingsDestination = destination
+                open(destination)
+            })
+            gap(panel, 8)
+        }
+        shortcut(Page.TUNNEL, "MTU · ${settings.mtu}")
+        val active = profiles.read().let { state ->
+            state.entries.firstOrNull { it.id == TunnelClient.activeProfileId } ?: state.selected
+        }
+        shortcut(Page.DNS, if (active?.protocol == Protocol.NAIVE) "Встроенный DNS NaiveProxy" else settings.dns4)
+        shortcut(Page.APPS, profiles.appRouting().mode.title)
+        shortcut(Page.GENERAL, themeLabels[display.getInt("theme", 0)])
+        panel.addView(button("Закрыть", true, dialog::dismiss))
+        showBottomPanel(dialog, panel)
     }
 
-    private fun showProfiles(content: LinearLayout, entries: List<Profile>, selectedId: String,
-                             subscriptions: List<Subscription>, editable: Boolean) {
-        for (profile in entries) {
-            val selected = profile.id == selectedId
-            content.addView(settingRow(R.drawable.settings_view_list, profile.name,
-                profile.protocol.label + if (selected) " · Выбран" else "", true) { openProfileDetails(profile) })
-            gap(content, 8)
+    private fun showProfiles(content: LinearLayout, state: Profiles, editable: Boolean) {
+        val search = field(content, "Название, протокол или подписка", profileSearch)
+        gap(content, 12)
+        val results = column()
+        content.addView(results)
+        fun showResults() {
+            results.removeAllViews()
+            val groups = state.profileGroups(profileSearch)
+            if (groups.isEmpty()) {
+                results.addView(label(if (profileSearch.isBlank()) "Профилей пока нет." else "Ничего не найдено.", 15, palette.muted))
+                gap(results, 8)
+                if (state.entries.isEmpty()) results.addView(button("Добавить профиль", editable, ::addMenu))
+            }
+            for (group in groups) {
+                val subscription = group.subscription
+                if (subscription == null) {
+                    section(results, "Локальные профили")
+                } else {
+                    val description = "${subscriptionSummary(subscription)}\nСерверов: ${group.serverCount}"
+                    results.addView(row(subscription.name, description, !loadingSubscription) {
+                        subscriptionActions(subscription, editable)
+                    })
+                    gap(results, 8)
+                }
+                for (profile in group.profiles) {
+                    val marker = when {
+                        profile.removedFromSubscription -> " · Удалён из подписки"
+                        profile.id == state.selectedId -> " · Выбран"
+                        else -> ""
+                    }
+                    results.addView(settingRow(R.drawable.settings_view_list, profile.name,
+                        profile.protocol.label + marker, true) { openProfileDetails(profile) })
+                    gap(results, 8)
+                }
+                gap(results, 8)
+            }
         }
-        if (entries.isEmpty()) content.addView(button("Добавить профиль", editable, ::addMenu))
-        gap(content, 16)
-        section(content, "Подписки")
-        val serverCounts = entries.asSequence().filter { it.subscription.isNotEmpty() && !it.removedFromSubscription }
-            .groupingBy { it.subscription }.eachCount()
-        for (subscription in subscriptions) {
-            val description = "${subscriptionSummary(subscription)}\nСерверов: ${serverCounts[subscription.id] ?: 0}"
-            content.addView(row(subscription.name, description, !loadingSubscription) {
-                subscriptionActions(subscription, editable)
-            })
-            gap(content, 8)
-        }
+        search.observeText { profileSearch = it; showResults() }
+        content.isFocusableInTouchMode = true
+        content.requestFocus()
+        showResults()
         content.addView(button(if (loadingSubscription) "Загрузка…" else "Добавить подписку", editable) { subscriptionDialog() })
     }
 
@@ -754,7 +810,6 @@ class MainActivity : Activity() {
         val dialog = Dialog(this)
         val menu = form().apply {
             setPadding(dp(16), dp(16), dp(16), dp(20))
-            background = shape(palette.surface, 26)
             addView(label("Добавить профиль", 20, palette.text, true))
             gap(this, 16)
         }
@@ -780,13 +835,26 @@ class MainActivity : Activity() {
         }
         tile("Вручную", R.drawable.native_add, ::manualImport)
         menu.addView(choices)
-        dialog.setContentView(menu)
+        showBottomPanel(dialog, menu)
+    }
+
+    private fun showBottomPanel(dialog: Dialog, content: LinearLayout) {
+        val panel = ScrollView(this).apply {
+            background = shape(palette.background, 26)
+            clipToOutline = true
+            addView(content)
+        }
+        dialog.setContentView(panel)
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setGravity(Gravity.BOTTOM)
         }
         dialog.show()
-        dialog.window?.setLayout(minOf(resources.displayMetrics.widthPixels, dp(456)), -2)
+        val maxHeight = dp((resources.configuration.screenHeightDp - 48).coerceAtLeast(160))
+        val width = minOf(resources.displayMetrics.widthPixels, dp(456))
+        panel.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST))
+        dialog.window?.setLayout(width, panel.measuredHeight)
     }
 
     private fun manualImport() {
@@ -1138,7 +1206,7 @@ class MainActivity : Activity() {
                 toast("Отключите VPN, чтобы изменить маршрутизацию.")
             } else {
                 profiles.setAppRouting(draft)
-                open(Page.PRIVACY)
+                onBackPressed()
             }
         }
         view.addView(save)
@@ -1292,7 +1360,7 @@ class MainActivity : Activity() {
         open(Page.DIAGNOSTICS)
     }
 
-    private fun checkActiveInternet() {
+    private fun checkActiveInternet(protocol: Protocol) {
         val session = TunnelClient.readySession ?: return
         if (checkingInternet) return
         checkingInternet = true
@@ -1306,6 +1374,12 @@ class MainActivity : Activity() {
                 checkingInternet = false
                 syncTunnel()
                 internetResult = result.takeIf { TunnelClient.readySession == session }
+                when (val completed = internetResult) {
+                    is ActiveInternetResult.Success -> recordCheck(protocol, Scope.ACTIVE, Outcome.SUCCESS, completed.millis)
+                    ActiveInternetResult.Failed -> recordCheck(protocol, Scope.ACTIVE, Outcome.FAILED)
+                    ActiveInternetResult.Unavailable -> recordCheck(protocol, Scope.ACTIVE, Outcome.UNAVAILABLE)
+                    else -> Unit
+                }
                 refreshDiagnostics?.invoke()
             }
         }
@@ -1327,7 +1401,7 @@ class MainActivity : Activity() {
         val checkInternet = Button(this).apply {
             isAllCaps = false
             setTextColor(palette.accent)
-            setOnClickListener { checkActiveInternet() }
+            setOnClickListener { profile?.let { checkActiveInternet(it.protocol) } }
         }
         content.addView(checkInternet)
         gap(content, 12)
@@ -1339,11 +1413,21 @@ class MainActivity : Activity() {
             setTextColor(palette.accent)
             setOnClickListener {
                 if (serverProbes.isTesting) serverProbes.cancel()
-                else profile?.let { serverProbes.start(listOf(it)) }
+                else profile?.let { selected ->
+                    serverProbes.start(listOf(selected)) { result ->
+                        when (result) {
+                            is ServerProbeResult.Success -> recordCheck(selected.protocol, Scope.PROFILE, Outcome.SUCCESS, result.millis)
+                            ServerProbeResult.Failed -> recordCheck(selected.protocol, Scope.PROFILE, Outcome.FAILED)
+                            ServerProbeResult.Running -> Unit
+                        }
+                    }
+                }
             }
         }
         content.addView(check)
         gap(content, 12)
+        content.addView(settingRow(R.drawable.settings_view_list, "История проверок", "Последние 20 результатов", true, ::showCheckHistory))
+        gap(content, 8)
         content.addView(settingRow(R.drawable.settings_description, "Журнал подключения", "События и ошибки", true, ::showLog))
         gap(content, 8)
         content.addView(settingRow(R.drawable.native_more, "Поделиться отчётом", "Состояние и результат проверки", true) {
@@ -1367,13 +1451,45 @@ class MainActivity : Activity() {
             }
             checkInternet.text = "Проверить интернет через VPN"
             checkInternet.visibility = if (isVetroff) View.GONE else View.VISIBLE
-            checkInternet.isEnabled = session != null && !checkingInternet
+            checkInternet.isEnabled = session != null && profile != null && !checkingInternet
             val result = profile?.let { serverProbes.results[it] }
             probe.text = if (profile == null) "Выберите профиль" else ConnectionDiagnostics.probe(result)
             check.text = if (serverProbes.isTesting) "Остановить проверку" else "Проверить сервер"
             check.isEnabled = serverProbes.isTesting || (profile != null && !busy)
         }
         refreshDiagnostics?.invoke()
+    }
+
+    private fun checkHistory(): List<ConnectionCheckHistory.Entry> =
+        ConnectionCheckHistory.decode(diagnosticHistory.getString("entries", "[]").orEmpty())
+
+    private fun recordCheck(protocol: Protocol, scope: Scope, outcome: Outcome, millis: Long? = null) {
+        val entry = ConnectionCheckHistory.Entry(System.currentTimeMillis(), protocol, scope, outcome, millis)
+        diagnosticHistory.edit().putString("entries", ConnectionCheckHistory.encode(listOf(entry) + checkHistory())).apply()
+    }
+
+    private fun showCheckHistory() {
+        val history = checkHistory()
+        val message = history.joinToString("\n\n") { entry ->
+            val date = DateFormat.format("dd.MM.yyyy HH:mm:ss", entry.timestamp)
+            val scope = if (entry.scope == Scope.ACTIVE) "Текущий сеанс" else "Тест профиля"
+            val result = when (entry.outcome) {
+                Outcome.SUCCESS -> "HTTPS 204 · ${entry.millis} мс"
+                Outcome.FAILED -> "HTTPS-проверка не прошла"
+                Outcome.UNAVAILABLE -> "Результат недоступен"
+            }
+            "$date · $scope\n${entry.protocol.label} · $result"
+        }
+        AlertDialog.Builder(this).setTitle("История проверок")
+            .setMessage(message.ifEmpty { "Завершённых проверок пока нет." })
+            .setPositiveButton("Закрыть", null)
+            .apply {
+                if (history.isNotEmpty()) setNeutralButton("Очистить") { _, _ ->
+                    confirm("Очистить историю проверок?", "Все сохранённые результаты будут удалены.") {
+                        diagnosticHistory.edit().remove("entries").apply()
+                    }
+                }
+            }.show()
     }
 
     private fun diagnosticCard(content: LinearLayout, title: String, description: String): TextView {

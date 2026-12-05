@@ -21,12 +21,35 @@ data class Subscription(
     val autoRefresh: Boolean = true,
 )
 
+data class ProfileGroup(val subscription: Subscription?, val profiles: List<Profile>, val serverCount: Int)
+
 data class Profiles(
     val entries: List<Profile> = emptyList(),
     val selectedId: String = "",
     val subscriptions: List<Subscription> = emptyList(),
 ) {
     val selected: Profile? get() = entries.firstOrNull { it.id == selectedId }
+
+    fun profileGroups(query: String): List<ProfileGroup> {
+        val search = query.trim()
+        val sources = subscriptions.mapTo(mutableSetOf()) { it.id }
+        val bySource = entries.groupBy { it.subscription.takeIf(sources::contains) }
+        fun matching(profiles: List<Profile>) = profiles.filter {
+            it.name.contains(search, ignoreCase = true) || it.protocol.label.contains(search, ignoreCase = true)
+        }
+        return buildList {
+            val local = matching(bySource[null].orEmpty())
+            if (local.isNotEmpty()) add(ProfileGroup(null, local, local.size))
+            for (subscription in subscriptions) {
+                val profiles = bySource[subscription.id].orEmpty()
+                val nameMatches = subscription.name.contains(search, ignoreCase = true)
+                val visible = if (nameMatches) profiles else matching(profiles)
+                if (nameMatches || visible.isNotEmpty()) {
+                    add(ProfileGroup(subscription, visible, profiles.count { !it.removedFromSubscription }))
+                }
+            }
+        }
+    }
 
     fun save(id: String?, name: String, protocol: Protocol, link: String): Profiles {
         val updated = Profile(id ?: UUID.randomUUID().toString(), name, protocol, link)

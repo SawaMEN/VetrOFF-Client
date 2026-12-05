@@ -33,7 +33,7 @@ internal class ServerProbeController(
     var total = 0
         private set
 
-    fun start(servers: List<Profile>) {
+    fun start(servers: List<Profile>, onResult: ((ServerProbeResult) -> Unit)? = null) {
         if (isTesting || servers.isEmpty()) return
         val current = ++generation
         completed = 0
@@ -55,6 +55,7 @@ internal class ServerProbeController(
                 post(current) {
                     values[profile] = result
                     completed++
+                    onResult?.invoke(result)
                 }
             }
             post(current) { job = null }
