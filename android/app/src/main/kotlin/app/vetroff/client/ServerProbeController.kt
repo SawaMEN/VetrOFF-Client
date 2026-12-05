@@ -44,9 +44,17 @@ internal class ServerProbeController(
     var total = 0
         private set
 
-    fun start(servers: List<Profile>, onResult: ((ServerProbeResult) -> Unit)? = null) {
+    fun start(servers: List<Profile>, onResult: ((ServerProbeResult) -> Unit)? = null) =
+        runBatch(servers, onResult, null)
+
+    fun chooseFastest(servers: List<Profile>, onComplete: (Profile?) -> Unit) =
+        runBatch(servers.filterNot { it.removedFromSubscription }, null, onComplete)
+
+    private fun runBatch(servers: List<Profile>, onResult: ((ServerProbeResult) -> Unit)?,
+                         onComplete: ((Profile?) -> Unit)?) {
         if (isTesting || servers.isEmpty()) return
         val current = ++generation
+        val measured = mutableMapOf<Profile, ServerProbeResult>()
         completed = 0
         total = servers.size
         job = executor.submit {
@@ -65,11 +73,16 @@ internal class ServerProbeController(
                 }
                 post(current) {
                     store(profile, result)
+                    measured[profile] = result
                     completed++
                     onResult?.invoke(result)
                 }
             }
-            post(current) { job = null }
+            post(current) {
+                job = null
+                val available = servers.filter { retainedProfiles?.contains(it) != false }
+                onComplete?.invoke(app.vetroff.client.core.fastestServer(available, measured))
+            }
         }
         onChange()
     }

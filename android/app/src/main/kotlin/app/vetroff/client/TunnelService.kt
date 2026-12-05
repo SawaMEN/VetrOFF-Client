@@ -50,6 +50,7 @@ class TunnelService : VpnService() {
     @Volatile private var childProcess: Process? = null
     private val stopDeadline = Runnable(::forceStop)
     private var recoveryEnabled = false
+    private var lastPolicyCheck = 0L
     private var recoveryRequest: TunnelRequest? = null
     private var everReady = false
     private var readyAt = 0L
@@ -113,7 +114,17 @@ class TunnelService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (closing) return START_NOT_STICKY
-        if (intent == null || intent.action == STOP) {
+        refreshSystemPolicy()
+        if (intent?.action == STOP) {
+            if (systemAlwaysOn) {
+                TunnelLog.add("Отключение постоянного VPN выполняется в настройках Android")
+                return START_NOT_STICKY
+            }
+            stopTunnel(ConnectionStatus.IDLE)
+            return START_NOT_STICKY
+        }
+        val systemStart = systemAlwaysOn && (intent == null || intent.action == SERVICE_INTERFACE)
+        if (!systemStart && intent == null) {
             stopTunnel(ConnectionStatus.IDLE)
             return START_NOT_STICKY
         }
@@ -122,7 +133,7 @@ class TunnelService : VpnService() {
             return START_NOT_STICKY
         }
         ownsTunnel = true
-        val request = TunnelRequest.parse(intent)
+        val request = if (systemStart) null else intent?.let(TunnelRequest::parse)
         recoveryEnabled = request?.autoRecover == true
         recoveryRequest = request
         activeProfileId = request?.profile?.id
@@ -134,7 +145,31 @@ class TunnelService : VpnService() {
             stopTunnel(ConnectionStatus.FAILED)
             return START_NOT_STICKY
         }
-        startup = worker.submit { startTunnel(request) }
+        startup = worker.submit {
+            if (!systemStart) {
+                startTunnel(request)
+            } else {
+                val selected = TunnelConfigProvider.selected(this)
+                main.post {
+                    if (closing) return@post
+                    refreshSystemPolicy()
+                    if (!systemAlwaysOn) {
+                        stopTunnel(ConnectionStatus.IDLE)
+                        return@post
+                    }
+                    if (selected == null) {
+                        TunnelLog.add("Для постоянного VPN нет доступного профиля", TunnelLog.Level.ERROR)
+                        stopTunnel(ConnectionStatus.FAILED)
+                        return@post
+                    }
+                    recoveryEnabled = selected.autoRecover
+                    recoveryRequest = selected
+                    activeProfileId = selected.profile.id
+                    publish(ConnectionStatus.STARTING)
+                    startup = worker.submit { startTunnel(selected) }
+                }
+            }
+        }
         return START_NOT_STICKY
     }
 
@@ -218,8 +253,20 @@ class TunnelService : VpnService() {
         return !include || added
     }
 
+    private fun refreshSystemPolicy() {
+        systemAlwaysOn = runCatching { isAlwaysOn }.getOrDefault(false)
+        systemLockdown = runCatching { isLockdownEnabled }.getOrDefault(false)
+    }
+
     private fun checkSession() {
         if (closing) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPolicyCheck >= 5000L) {
+            lastPolicyCheck = now
+            main.post {
+                if (!closing) refreshSystemPolicy()
+            }
+        }
         val running = try {
             session?.running() ?: socks?.running() ?: false
         } catch (_: Exception) {
@@ -390,6 +437,8 @@ class TunnelService : VpnService() {
     override fun onDestroy() {
         destroyed = true
         if (observingNetworks) runCatching { connectivity.unregisterNetworkCallback(networks) }
+        systemAlwaysOn = false
+        systemLockdown = false
         val stopped = stoppedStatus
         if (stopped != null && ownsTunnel) publish(stopped)
         else stopTunnel(ConnectionStatus.IDLE)
@@ -418,11 +467,13 @@ class TunnelService : VpnService() {
 
     private fun notification(message: String): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val stop = PendingIntent.getService(this, 1, Intent(this, TunnelService::class.java).setAction(STOP),
+        val stop = if (systemAlwaysOn) {
+            PendingIntent.getActivity(this, 2, Intent(android.provider.Settings.ACTION_VPN_SETTINGS), PendingIntent.FLAG_IMMUTABLE)
+        } else PendingIntent.getService(this, 1, Intent(this, TunnelService::class.java).setAction(STOP),
             PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL).setContentTitle("VetrOFF").setContentText(message)
             .setSmallIcon(R.drawable.vetroff_notification).setOngoing(true).setContentIntent(open)
-            .addAction(Notification.Action.Builder(null, "Отключить", stop).build()).build()
+            .addAction(Notification.Action.Builder(null, if (systemAlwaysOn) "Настройки VPN" else "Отключить", stop).build()).build()
     }
 
     companion object {
@@ -435,6 +486,8 @@ class TunnelService : VpnService() {
             private set
         @Volatile var status = ConnectionStatus.IDLE
             private set
+        @Volatile private var systemAlwaysOn = false
+        @Volatile private var systemLockdown = false
         @Volatile private var handled = false
         @Volatile private var revision = 0L
         @Volatile private var activeSocks: SocksTunnel? = null
@@ -458,6 +511,8 @@ class TunnelService : VpnService() {
             putString("status", status.name)
             putString("profile", activeProfileId)
             putBoolean("handled", handled)
+            putBoolean("alwaysOn", systemAlwaysOn)
+            putBoolean("lockdown", systemLockdown)
             putLong("revision", revision)
             putLong("process", processStartedAt)
             traffic?.let {

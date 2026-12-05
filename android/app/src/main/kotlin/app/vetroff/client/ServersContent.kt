@@ -38,6 +38,7 @@ internal class ServersContent(
     private val onSearch: (String) -> Unit,
     private val onSelect: (Profile) -> Unit,
     private val onDetails: (Profile) -> Unit,
+    private val onFastest: (List<Profile>) -> Unit,
 ) : LinearLayout(context) {
     private var listed = emptyList<Profile>()
     private val adapter = object : BaseAdapter() {
@@ -58,6 +59,12 @@ internal class ServersContent(
     }
     private val summary = label("", 13, muted)
     private val all = Button(context).apply { isAllCaps = false }
+    private val fastest = Button(context).apply {
+        isAllCaps = false
+        text = "Выбрать самый быстрый"
+        setTextColor(accent)
+        setOnClickListener { onFastest(visibleServers().filterNot { it.removedFromSubscription }) }
+    }
     private var query = search
 
     init {
@@ -98,6 +105,7 @@ internal class ServersContent(
                 }
             })
         })
+        addView(fastest)
         addView(empty)
         addView(resultsList, LayoutParams(-1, 0, 1f))
         isFocusableInTouchMode = true
@@ -115,6 +123,7 @@ internal class ServersContent(
         summary.text = if (probes.isTesting) "Проверено ${probes.completed} из ${probes.total}" else "Серверов: ${listed.size}"
         all.text = if (probes.isTesting) "Отменить" else "Проверить все"
         all.isEnabled = probes.isTesting || listed.isNotEmpty()
+        fastest.isEnabled = selectable && !probes.isTesting && listed.any { !it.removedFromSubscription }
         empty.text = if (profiles.entries.isEmpty()) "Добавьте профиль, чтобы выбрать сервер." else "Серверы не найдены."
         empty.visibility = if (listed.isEmpty()) View.VISIBLE else View.GONE
         resultsList.visibility = if (listed.isEmpty()) View.GONE else View.VISIBLE

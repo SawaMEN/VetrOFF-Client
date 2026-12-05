@@ -21,6 +21,10 @@ internal object TunnelClient {
         private set
     var traffic: TrafficSample? = null
         private set
+    var alwaysOn = false
+        private set
+    var lockdown = false
+        private set
     private var revision = 0L
     private var process = 0L
     val readySession: Session?
@@ -44,7 +48,12 @@ internal object TunnelClient {
         val previous = status
         val nextRevision = state.getLong("revision")
         val nextProcess = state.getLong("process")
-        val changed = nextRevision != revision || (process != 0L && nextProcess != process)
+        val nextAlwaysOn = state.getBoolean("alwaysOn")
+        val nextLockdown = state.getBoolean("lockdown")
+        val changed = nextRevision != revision || (process != 0L && nextProcess != process) ||
+            alwaysOn != nextAlwaysOn || lockdown != nextLockdown
+        alwaysOn = nextAlwaysOn
+        lockdown = nextLockdown
         revision = nextRevision
         process = nextProcess
         status = ConnectionStatus.entries.firstOrNull { it.name == state.getString("status") } ?: ConnectionStatus.IDLE

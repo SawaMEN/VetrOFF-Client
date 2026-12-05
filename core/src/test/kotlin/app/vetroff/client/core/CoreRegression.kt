@@ -67,5 +67,11 @@ fun main() {
     invalidDns.getJSONObject(0).put("dns4Override", "example.com")
     check(runCatching { ProfileJson.readProfiles(invalidDns, strict = true) }.isFailure)
     check(ProfileJson.readProfiles(invalidDns).single().dns4Override == null)
+    check(fastestServer(profiles, emptyMap()) == null)
+    check(fastestServer(profiles, mapOf(one to ServerProbeResult.Failed, two to ServerProbeResult.Success(20), three to ServerProbeResult.Success(10))) == three)
+    check(fastestServer(profiles, mapOf(one to ServerProbeResult.Success(10), two to ServerProbeResult.Success(10))) == one)
+    check(fastestServer(profiles, mapOf(one to ServerProbeResult.Success(0), three to ServerProbeResult.Running)) == null)
+    val removed = one.copy(removedFromSubscription = true)
+    check(fastestServer(listOf(removed, two), mapOf(removed to ServerProbeResult.Success(1), two to ServerProbeResult.Success(100))) == two)
     println("Core regression checks passed")
 }

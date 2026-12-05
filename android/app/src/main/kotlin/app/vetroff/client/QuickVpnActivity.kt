@@ -35,6 +35,15 @@ class QuickVpnActivity : Activity() {
         TunnelClient.refresh(this)
         when (intent.action) {
             DISCONNECT -> {
+                if (TunnelClient.alwaysOn) {
+                    try {
+                        startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        Toast.makeText(this, "Отключите постоянный VPN в настройках Android.", Toast.LENGTH_SHORT).show()
+                    }
+                    finish()
+                    return
+                }
                 if (TunnelClient.status == ConnectionStatus.READY || TunnelClient.status == ConnectionStatus.STARTING) {
                     perform { startService(Intent(this, TunnelService::class.java).setAction(TunnelService.STOP)) }
                 } else finish()

@@ -390,7 +390,7 @@ class MainActivity : Activity() {
             val list = ServersContent(this, state, serverSearch, serverOrder(),
                 !busy && !loadingSubscription && !readingDocument, palette.surface, palette.accent,
                 palette.text, palette.muted, palette.outline, palette.error, serverProbes,
-                { serverSearch = it }, ::selectServer, ::openProfileDetails)
+                { serverSearch = it }, ::selectServer, ::openProfileDetails, ::chooseFastestServer)
             serversContent = list
             list.setPadding(dp(20), dp(12), dp(20), dp(12))
             root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -415,6 +415,16 @@ class MainActivity : Activity() {
             Page.TUNNEL, Page.DNS -> showTunnelSettings(content, editable)
             Page.GENERAL -> showGeneralSettings(content)
             Page.PRIVACY -> {
+                section(content, "Защита соединения")
+                val protection = when {
+                    TunnelClient.lockdown -> "Блокировка без VPN включена"
+                    TunnelClient.alwaysOn -> "Постоянный VPN · без блокировки"
+                    else -> "Проверить и настроить в Android"
+                }
+                content.addView(settingRow(R.drawable.native_shield, "Блокировка трафика без VPN", protection, true, ::vpnSystemSettings))
+                gap(content, 8)
+                content.addView(label("Android управляет блокировкой. Без неё трафик может идти напрямую при разрыве туннеля.", 13, palette.muted))
+                gap(content, 16)
                 section(content, "Маршрутизация")
                 val routing = profiles.appRouting()
                 content.addView(settingRow(R.drawable.settings_layers, "Приложения",
@@ -467,6 +477,7 @@ class MainActivity : Activity() {
         val starting = launching || status == ConnectionStatus.STARTING
         val canStop = pendingServerSwitch == null && (ready || starting)
         val actionName = when {
+            TunnelClient.alwaysOn && (ready || starting) -> "Настройки VPN"
             starting -> "Отменить"
             status == ConnectionStatus.STOPPING -> "Отключение…"
             ready -> "Отключить"
@@ -897,9 +908,31 @@ class MainActivity : Activity() {
             }.show()
     }
 
+    private fun chooseFastestServer(candidates: List<Profile>) {
+        if (candidates.isEmpty() || serverProbes.isTesting || launching || loadingSubscription || readingDocument) return
+        serverProbes.chooseFastest(candidates) { best ->
+            if (!screenStarted || page != Page.SERVERS || isFinishing || isDestroyed) return@chooseFastest
+            if (best == null) {
+                toast("Нет серверов с успешной HTTPS-проверкой.")
+                return@chooseFastest
+            }
+            TunnelClient.refresh(this)
+            if (launching || loadingSubscription || readingDocument || pendingServerSwitch != null || TunnelClient.status.isBusy) return@chooseFastest
+            val latest = profiles.read()
+            if (best !in latest.entries || best.removedFromSubscription) return@chooseFastest
+            if (latest.selectedId == best.id) toast("Самый быстрый проверенный сервер уже выбран.")
+            else selectServer(best)
+        }
+    }
+
     private fun selectServer(profile: Profile) {
         val state = profiles.read()
         if (state.selectedId == profile.id || state.entries.none { it.id == profile.id && !it.removedFromSubscription }) return
+        TunnelClient.refresh(this)
+        if (TunnelClient.alwaysOn && TunnelClient.status.isActive) {
+            toast("Сначала отключите постоянный VPN в настройках Android.")
+            return
+        }
         when (TunnelClient.status) {
             ConnectionStatus.IDLE, ConnectionStatus.FAILED -> update { it.copy(selectedId = profile.id) }
             ConnectionStatus.READY -> confirm("Переподключиться?", "VPN на короткое время отключится. Новый сервер: ${profile.name}", "Переподключиться") {
@@ -1455,7 +1488,24 @@ class MainActivity : Activity() {
         if (permission == null) startTunnel() else startActivityForResult(permission, VPN_PERMISSION)
     }
 
+    private fun vpnSystemSettings() {
+        AlertDialog.Builder(this).setTitle("Защита от утечек")
+            .setMessage("В системных настройках VPN выберите VetrOFF Client, включите постоянный VPN и блокировку соединений без VPN. Если профиль не работает, Android может полностью заблокировать доступ в Интернет. Исключённые из VPN приложения тоже могут быть заблокированы. Для отключения защиты вернитесь в настройки Android. Сначала добавьте и проверьте профиль.")
+            .setPositiveButton("Настройки Android") { _, _ ->
+                try {
+                    startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))
+                } catch (_: ActivityNotFoundException) {
+                    toast("Настройки VPN недоступны на этом устройстве.")
+                }
+            }.setNegativeButton("Отмена", null).show()
+    }
+
     private fun requestStop(): Boolean {
+        TunnelClient.refresh(this)
+        if (TunnelClient.alwaysOn) {
+            vpnSystemSettings()
+            return false
+        }
         try {
             startService(Intent(this, TunnelService::class.java).setAction(TunnelService.STOP))
             return true

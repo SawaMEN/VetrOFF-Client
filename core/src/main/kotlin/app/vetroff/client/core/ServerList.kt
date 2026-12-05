@@ -34,3 +34,11 @@ fun listServers(
         )
     }
 }
+
+/** Choose only successful positive measurements; ties preserve input order. */
+fun fastestServer(profiles: List<Profile>, results: Map<Profile, ServerProbeResult>): Profile? =
+    profiles.asSequence().filterNot { it.removedFromSubscription }
+        .mapNotNull { profile ->
+            val millis = (results[profile] as? ServerProbeResult.Success)?.millis
+            if (millis != null && millis > 0) profile to millis else null
+        }.minByOrNull { it.second }?.first

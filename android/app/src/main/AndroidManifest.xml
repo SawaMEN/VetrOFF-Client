@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.vetroff.client" android:versionCode="32" android:versionName="0.7.25">
+    package="app.vetroff.client" android:versionCode="33" android:versionName="0.7.26">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.CAMERA" />
@@ -63,8 +63,10 @@
             </intent-filter>
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-initiated VPN tunnel" />
-            <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="false" />
+            <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="true" />
         </service>
+        <provider android:name=".TunnelConfigProvider" android:authorities="app.vetroff.client.tunnel-config"
+            android:exported="false" />
         <provider android:name=".TunnelStateProvider" android:authorities="app.vetroff.client.tunnel-state"
             android:exported="false" android:process=":vpn" />
     </application>
