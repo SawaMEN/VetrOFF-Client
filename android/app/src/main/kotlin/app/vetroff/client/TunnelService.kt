@@ -49,20 +49,48 @@ class TunnelService : VpnService() {
     private var stoppedStatus: ConnectionStatus? = null
     @Volatile private var childProcess: Process? = null
     private val stopDeadline = Runnable(::forceStop)
+    private var recoveryEnabled = false
+    private var recoveryRequest: Intent? = null
+    private var recoveryProfile: Profile? = null
+    private var everReady = false
+    private var readyAt = 0L
+    private var attempts = 0
+    private var cleaningForRecovery = false
+    private var waitingForRecovery = false
+    private val underlyingNetworks = mutableSetOf<Network>()
+    private var lostAllNetworks = false
+    private val retry = Runnable(::retryTunnel)
+    private val networkSettled = Runnable {
+        if (!closing && underlyingNetworks.isNotEmpty() && lostAllNetworks) {
+            lostAllNetworks = false
+            if (waitingForRecovery) scheduleRecovery()
+            else if (recoveryEnabled && status == ConnectionStatus.READY &&
+                recoveryProfile?.protocol != Protocol.VETROFF) {
+                recover("Сеть восстановилась, перезапуск ядра")
+            }
+        }
+    }
 
     private val networkUpdate = Runnable {
         try {
             session?.takeIf { !closing && it.running() }?.notifyNetworkChange()
         } catch (_: Exception) {
-            failTunnel("Ядро не смогло обработать смену сети")
+            failTunnel("Ядро не смогло обработать смену сети", true)
         } catch (_: LinkageError) {
             failTunnel("Ядро недоступно при смене сети")
         }
     }
 
     private val networks = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = networkChanged()
-        override fun onLost(network: Network) = networkChanged()
+        override fun onAvailable(network: Network) {
+            underlyingNetworks.add(network)
+            networkChanged()
+        }
+
+        override fun onLost(network: Network) {
+            if (underlyingNetworks.remove(network) && underlyingNetworks.isEmpty()) lostAllNetworks = true
+            networkChanged()
+        }
     }
 
     override fun onCreate() {
@@ -100,6 +128,9 @@ class TunnelService : VpnService() {
             val link = intent.getStringExtra("link")
             if (protocol != null && link != null) Profile(id, "", protocol, link) else null
         }
+        recoveryEnabled = intent.getBooleanExtra("autoRecover", false)
+        recoveryProfile = profile
+        recoveryRequest = Intent(intent)
         activeProfileId = profile?.id
         publish(ConnectionStatus.STARTING)
         try {
@@ -159,6 +190,8 @@ class TunnelService : VpnService() {
             }
             main.post {
                 if (!closing) {
+                    everReady = true
+                    readyAt = SystemClock.elapsedRealtime()
                     activeSocks = socks
                     monitor = worker.scheduleWithFixedDelay(::checkSession, 1, 1, TimeUnit.SECONDS)
                     publish(ConnectionStatus.READY)
@@ -170,7 +203,7 @@ class TunnelService : VpnService() {
             Thread.currentThread().interrupt()
             failTunnel("Запуск VPN прерван")
         } catch (_: Exception) {
-            failTunnel("Не удалось запустить VPN-интерфейс или ядро ${profile.protocol.label}")
+            failTunnel("Не удалось запустить VPN-интерфейс или ядро ${profile.protocol.label}", true)
         } catch (_: LinkageError) {
             failTunnel("Не удалось загрузить ядро ${profile.protocol.label}")
         }
@@ -196,14 +229,14 @@ class TunnelService : VpnService() {
         val running = try {
             session?.running() ?: socks?.running() ?: false
         } catch (_: Exception) {
-            failTunnel("Не удалось проверить состояние ядра")
+            failTunnel("Не удалось проверить состояние ядра", true)
             return
         } catch (_: LinkageError) {
             failTunnel("Ядро недоступно при проверке состояния")
             return
         }
         if (!running) {
-            failTunnel("Ядро завершило работу")
+            failTunnel("Ядро завершило работу", true)
             return
         }
         val stats = runCatching { socks?.trafficCounters() }.getOrNull()
@@ -216,22 +249,94 @@ class TunnelService : VpnService() {
 
     private fun networkChanged() {
         if (closing) return
+        main.removeCallbacks(networkSettled)
+        if (underlyingNetworks.isNotEmpty()) main.postDelayed(networkSettled, 1500L)
+        if (waitingForRecovery) scheduleRecovery()
+        if (cleaningForRecovery || waitingForRecovery) return
         pendingNetworkUpdate?.cancel(false)
         pendingNetworkUpdate = worker.submit(networkUpdate)
     }
 
-    private fun failTunnel(reason: String) {
+    private fun failTunnel(reason: String, recoverable: Boolean = false) {
         main.post {
-            if (!closing) {
-                TunnelLog.add(reason, TunnelLog.Level.ERROR)
-                stopTunnel(ConnectionStatus.FAILED)
+            if (!closing && !cleaningForRecovery && !waitingForRecovery) {
+                if (recoverable && recoveryEnabled && everReady) recover(reason)
+                else {
+                    TunnelLog.add(reason, TunnelLog.Level.ERROR)
+                    stopTunnel(ConnectionStatus.FAILED)
+                }
             }
         }
+    }
+
+    // All recovery decisions run on the main looper; native cleanup runs on the single worker.
+    private fun recover(reason: String) {
+        if (closing || cleaningForRecovery || waitingForRecovery) return
+        if (status == ConnectionStatus.READY && SystemClock.elapsedRealtime() - readyAt >= 60000L) attempts = 0
+        TunnelLog.add(reason, TunnelLog.Level.ERROR)
+        if (attempts >= MAX_RETRIES || recoveryProfile == null || recoveryRequest == null) {
+            TunnelLog.add("Лимит восстановления исчерпан", TunnelLog.Level.ERROR)
+            stopTunnel(ConnectionStatus.FAILED)
+            return
+        }
+        cleaningForRecovery = true
+        monitor?.cancel(false)
+        pendingNetworkUpdate?.cancel(false)
+        main.removeCallbacks(retry)
+        publish(ConnectionStatus.STARTING)
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION_ID, notification("Восстановление VPN…"))
+        main.postDelayed(stopDeadline, STOP_TIMEOUT_MS)
+        worker.execute {
+            val cleaned = closeTunnel()
+            previousTraffic = null
+            main.post {
+                if (closing) return@post
+                main.removeCallbacks(stopDeadline)
+                cleaningForRecovery = false
+                if (!cleaned) {
+                    forceStop()
+                    return@post
+                }
+                waitingForRecovery = true
+                scheduleRecovery()
+            }
+        }
+    }
+
+    private fun scheduleRecovery() {
+        main.removeCallbacks(retry)
+        if (closing || !waitingForRecovery) return
+        // Do not poll or consume attempts while Android reports no underlying network.
+        if (observingNetworks && underlyingNetworks.isEmpty()) {
+            getSystemService(NotificationManager::class.java)
+                .notify(NOTIFICATION_ID, notification("Ожидание сети…"))
+            return
+        }
+        val delay = (2000L shl attempts).coerceAtMost(16000L)
+        main.postDelayed(retry, delay)
+    }
+
+    private fun retryTunnel() {
+        if (closing || !waitingForRecovery) return
+        if (observingNetworks && underlyingNetworks.isEmpty()) return
+        if (prepare(this) != null) {
+            stopTunnel(ConnectionStatus.IDLE)
+            return
+        }
+        waitingForRecovery = false
+        lostAllNetworks = false
+        attempts++
+        TunnelLog.add("Восстановление VPN: попытка $attempts из $MAX_RETRIES")
+        startup = worker.submit { startTunnel(recoveryProfile, checkNotNull(recoveryRequest)) }
     }
 
     private fun stopTunnel(finalStatus: ConnectionStatus) {
         if (closing) return
         closing = true
+        main.removeCallbacks(retry)
+        main.removeCallbacks(networkSettled)
+        waitingForRecovery = false
         startup?.cancel(true)
         monitor?.cancel(false)
         pendingNetworkUpdate?.cancel(false)
@@ -371,5 +476,6 @@ class TunnelService : VpnService() {
         private const val CHANNEL = "tunnel"
         private const val NOTIFICATION_ID = 1
         private const val STOP_TIMEOUT_MS = 8000L
+        private const val MAX_RETRIES = 4
     }
 }

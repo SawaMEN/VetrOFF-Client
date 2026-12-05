@@ -1415,6 +1415,16 @@ class MainActivity : Activity() {
                     }
                 }.show()
             })
+            gap(content, 8)
+            content.addView(settingRow(R.drawable.native_power, "Восстановление VPN",
+                if (settings.autoRecover) "Включено · до 4 попыток" else "Выключено", editable) {
+                AlertDialog.Builder(this).setTitle("Восстановление VPN")
+                    .setMessage("После обрыва ядра или возврата сети клиент может пересоздать туннель. Пока туннель закрыт, трафик может идти вне VPN. Это не блокировка трафика.")
+                    .setPositiveButton(if (settings.autoRecover) "Выключить" else "Включить") { _, _ ->
+                        store.save(settings.copy(autoRecover = !settings.autoRecover))
+                        render()
+                    }.setNegativeButton("Отмена", null).show()
+            })
         } else {
             for (ipv6 in listOf(false, true)) {
                 val name = if (ipv6) "DNS IPv6" else "DNS IPv4"

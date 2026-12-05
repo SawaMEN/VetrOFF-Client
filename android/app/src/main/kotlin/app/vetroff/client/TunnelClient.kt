@@ -65,6 +65,7 @@ internal object TunnelClient {
             .putExtra("include", routing.mode == AppRoutingMode.INCLUDE)
             .putStringArrayListExtra("apps", ArrayList(routing.selection))
             .putExtra("mtu", tunnel.mtu).putExtra("dns4", tunnel.dns4).putExtra("dns6", tunnel.dns6)
+            .putExtra("autoRecover", tunnel.autoRecover)
     }
 
     fun logs(context: Context): List<TunnelLog.Entry> {

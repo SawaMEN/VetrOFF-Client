@@ -11,7 +11,7 @@ kotlin_home="$(bash "$root/tools/prepare-kotlin.sh" "$cache")"
 if [[ ! -f "$json" ]] || ! echo "$json_sha  $json" | sha256sum --check --status; then
     download="$(mktemp "$cache/json.XXXXXXXX")"
     trap 'rm -f "$download"' EXIT
-    curl -fsSL --retry 2 -o "$download" \
+    curl -fsSL --retry 5 --retry-max-time 180 -o "$download" \
         "https://repo.maven.apache.org/maven2/org/json/json/20250107/json-20250107.jar"
     echo "$json_sha  $download" | sha256sum --check --status
     mv "$download" "$json"

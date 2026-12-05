@@ -14,7 +14,7 @@ if [[ ! -x "$cache/kotlin-$version/kotlinc/bin/kotlinc" ]]; then
     mkdir -p "$cache"
     work="$(mktemp -d "$cache/kotlin.XXXXXXXX")"
     trap 'rm -rf "$work"' EXIT
-    curl -fsSL --retry 2 -o "$work/compiler.zip" \
+    curl -fsSL --retry 5 --retry-max-time 180 -o "$work/compiler.zip" \
         "https://github.com/JetBrains/kotlin/releases/download/v$version/kotlin-compiler-$version.zip"
     echo "$sha256  $work/compiler.zip" | sha256sum --check --status
     unzip -q "$work/compiler.zip" -d "$work"

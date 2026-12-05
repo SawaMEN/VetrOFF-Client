@@ -9,7 +9,7 @@ mkdir -p "$cache"
 if [[ ! -f "$jar" ]] || ! echo "$sha256  $jar" | sha256sum --check --status; then
     download="$(mktemp "$cache/zxing.XXXXXXXX")"
     trap 'rm -f "$download"' EXIT
-    curl -fsSL --retry 2 -o "$download" \
+    curl -fsSL --retry 5 --retry-max-time 180 -o "$download" \
         "https://repo.maven.apache.org/maven2/com/google/zxing/core/$version/core-$version.jar"
     echo "$sha256  $download" | sha256sum --check --status
     mv "$download" "$jar"
