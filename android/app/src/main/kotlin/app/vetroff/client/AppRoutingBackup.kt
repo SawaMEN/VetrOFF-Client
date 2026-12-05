@@ -39,7 +39,7 @@ internal object AppRoutingBackup {
         if (list.length() > MAX_APPS) throw JSONException("Too many routing packages")
         return buildSet {
             for (index in 0 until list.length()) {
-                val value = list.getString(index)
+                val value = list.get(index) as? String ?: throw JSONException("Expected a routing package name")
                 if (!isPackageName(value)) throw JSONException("Invalid routing package name")
                 add(value)
             }
