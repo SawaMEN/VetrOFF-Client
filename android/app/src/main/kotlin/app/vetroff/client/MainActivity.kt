@@ -11,7 +11,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
@@ -30,24 +29,19 @@ import android.text.TextWatcher
 import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.view.WindowInsets
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
-import android.widget.BaseAdapter
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import android.text.format.DateFormat
-import android.text.format.Formatter
 import app.vetroff.client.core.ConnectionCheckHistory
 import app.vetroff.client.core.ConnectionCheckHistory.Outcome
 import app.vetroff.client.core.ConnectionCheckHistory.Scope
@@ -581,7 +575,7 @@ class MainActivity : Activity() {
                 if (subscription == null) {
                     section(results, "Локальные профили")
                 } else {
-                    val description = "${subscriptionSummary(subscription)}\nСерверов: ${group.serverCount}"
+                    val description = "${subscriptionSummary(this, subscription)}\nСерверов: ${group.serverCount}"
                     results.addView(row(subscription.name, description, !loadingSubscription) {
                         subscriptionActions(subscription, editable)
                     })
@@ -636,7 +630,7 @@ class MainActivity : Activity() {
             diagnosticCard(content, "Источник", "Локальный профиль")
         } else {
             content.addView(settingRow(R.drawable.native_arrow_down, subscription.name,
-                subscriptionSummary(subscription), !loadingSubscription) {
+                subscriptionSummary(this, subscription), !loadingSubscription) {
                 subscriptionActions(subscription, editable)
             })
             gap(content, 8)
@@ -1195,44 +1189,6 @@ class MainActivity : Activity() {
         }.show()
     }
 
-    private fun subscriptionSummary(subscription: Subscription): String {
-        val date = subscription.lastSuccessMillis.takeIf { it > 0 }?.let {
-            DateFormat.format("dd.MM.yyyy HH:mm", it).toString()
-        }
-        val update = when {
-            subscription.refreshFailed -> if (date == null) "Ошибка обновления" else "Ошибка · последнее обновление $date"
-            date != null -> "Обновлено $date"
-            else -> "Ожидает обновления"
-        }
-        return buildString {
-            append(update)
-            if (!subscription.autoRefresh) {
-                append("\nАвтообновление выключено")
-            } else if (subscription.interval != SubscriptionInterval.SIX_HOURS) {
-                append("\nИнтервал автообновления: ${subscription.interval.hours} ч")
-            }
-            subscription.usage?.let { usage ->
-                val remaining = usage.remainingBytes
-                val total = usage.totalBytes
-                when {
-                    remaining != null && total != null -> {
-                        val left = Formatter.formatShortFileSize(this@MainActivity, remaining)
-                        val limit = Formatter.formatShortFileSize(this@MainActivity, total)
-                        append("\nОсталось $left из $limit")
-                    }
-                    total != null && total > 0 ->
-                        append("\nЛимит: ${Formatter.formatShortFileSize(this@MainActivity, total)}")
-                    total == 0L -> append("\nТрафик без лимита")
-                }
-                usage.expiresAtSeconds?.takeIf { it > 0 }?.let { seconds ->
-                    val time = seconds * 1000
-                    val date = DateFormat.format("dd.MM.yyyy HH:mm", time)
-                    append(if (time <= System.currentTimeMillis()) "\nСрок истёк: $date" else "\nДействует до $date")
-                }
-            }
-        }
-    }
-
     private fun subscriptionActions(subscription: Subscription, editable: Boolean) {
         val toggle = if (subscription.autoRefresh) "Отключить автообновление" else "Включить автообновление"
         val actions = arrayOf("Обновить", toggle, "Поделиться подпиской", "Интервал автообновления")
@@ -1314,108 +1270,18 @@ class MainActivity : Activity() {
         }
     }
 
-    private data class RoutingApp(val id: String, val title: String, val system: Boolean)
-
     private fun showAppRouting(editable: Boolean) {
-        var draft = routingDraft ?: profiles.appRouting()
-        val view = column().apply { setPadding(dp(20), dp(12), dp(20), dp(20)) }
-        val mode = Spinner(this).apply {
-            contentDescription = "Режим маршрутизации"
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item, AppRoutingMode.entries.map { it.title })
-                .apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-            setSelection(draft.mode.ordinal)
-            isEnabled = editable
-        }
-        view.addView(mode, LinearLayout.LayoutParams(-1, dp(48)))
-        val search = field(view, "Поиск по названию или пакету", appSearch)
-        val hide = CheckBox(this).apply { text = "Скрыть системные"; isChecked = hideSystemApps }
-        view.addView(hide)
-        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = packageManager.queryIntentActivities(launcher, 0)
-            .filter { it.activityInfo.packageName != packageName }.distinctBy { it.activityInfo.packageName }
-            .map {
-                val info = it.activityInfo.applicationInfo
-                RoutingApp(info.packageName, it.loadLabel(packageManager).toString(),
-                    info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0)
-            }.sortedBy { it.title.lowercase() }
-        var visible = emptyList<RoutingApp>()
-        val adapter = object : BaseAdapter() {
-            override fun getCount() = visible.size
-            override fun getItem(position: Int) = visible[position]
-            override fun getItemId(position: Int) = position.toLong()
-            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                val app = getItem(position)
-                return LinearLayout(this@MainActivity).apply {
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(4), dp(8), dp(4), dp(8))
-                    addView(ImageView(this@MainActivity).apply {
-                        setImageDrawable(runCatching { packageManager.getApplicationIcon(app.id) }.getOrNull())
-                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    }, fixed(36, 36).apply { marginEnd = dp(12) })
-                    addView(column().apply {
-                        addView(label(app.title, 16, palette.text, true))
-                        addView(label(app.id, 12, palette.muted))
-                    }, LinearLayout.LayoutParams(0, -2, 1f))
-                    addView(CheckBox(this@MainActivity).apply {
-                        isChecked = app.id in draft.selection
-                        isEnabled = editable && draft.mode != AppRoutingMode.ALL
-                        isClickable = false
-                        isFocusable = false
-                        contentDescription = app.title
-                    })
-                }
-            }
-        }
-        val empty = label("", 14, palette.muted).centered()
-        val list = ListView(this).apply { this.adapter = adapter }
-        val results = FrameLayout(this).apply {
-            addView(list, FrameLayout.LayoutParams(-1, -1))
-            addView(empty, FrameLayout.LayoutParams(-1, -1))
-        }
-        view.addView(results, LinearLayout.LayoutParams(-1, 0, 1f))
-        val save = button("Сохранить", editable) {
+        root.addView(AppRoutingContent(this, palette, routingDraft ?: profiles.appRouting(),
+            appSearch, hideSystemApps, editable, { routingDraft = it }, { appSearch = it },
+            { hideSystemApps = it }) { draft ->
+            TunnelClient.refresh(this)
             if (TunnelClient.status.isActive || launching) {
                 toast("Отключите VPN, чтобы изменить маршрутизацию.")
             } else {
                 profiles.setAppRouting(draft)
                 onBackPressed()
             }
-        }
-        view.addView(save)
-        root.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
-        fun refresh() {
-            routingDraft = draft
-            val selecting = draft.mode != AppRoutingMode.ALL
-            val query = appSearch.trim()
-            visible = if (selecting) apps.filter { app ->
-                (!hideSystemApps || !app.system) &&
-                    (app.title.contains(query, ignoreCase = true) || app.id.contains(query, ignoreCase = true))
-            }.sortedBy { it.id !in draft.selection } else emptyList()
-            search.visibility = if (selecting) View.VISIBLE else View.GONE
-            hide.visibility = search.visibility
-            empty.visibility = if (visible.isEmpty()) View.VISIBLE else View.GONE
-            empty.text = if (selecting) "Приложения не найдены" else "VPN применяется ко всем приложениям"
-            save.isEnabled = editable && (draft.mode != AppRoutingMode.INCLUDE || apps.any { it.id in draft.included })
-            adapter.notifyDataSetChanged()
-        }
-        mode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, selected: View?, index: Int, id: Long) {
-                draft = draft.copy(mode = AppRoutingMode.entries[index])
-                refresh()
-            }
-            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-        }
-        list.setOnItemClickListener { _, _, position, _ ->
-            if (editable) {
-                val packageId = visible[position].id
-                val selection = draft.selection
-                draft = draft.withSelection(if (packageId in selection) selection - packageId else selection + packageId)
-                refresh()
-            }
-        }
-        hide.setOnCheckedChangeListener { _, checked -> hideSystemApps = checked; refresh() }
-        search.observeText { appSearch = it; refresh() }
-        refresh()
+        }, LinearLayout.LayoutParams(-1, 0, 1f))
     }
 
     private fun selectedTheme(): Int = display.getInt("theme", 0).takeIf { it in themeLabels.indices } ?: 0
@@ -1995,22 +1861,6 @@ class MainActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
 
     private fun toast(value: String) = Toast.makeText(this, value, Toast.LENGTH_SHORT).show()
-
-    private data class Palette(val background: Int, val surface: Int, val text: Int, val muted: Int,
-                               val accent: Int, val indicator: Int, val error: Int, val tertiary: Int, val outline: Int) {
-        companion object {
-            val DARK = palette("#091219", "#17232D", "#EAF3F7", "#B7C9D3", "#7CE5D2", "#203C3C", "#FFB4AB", "#D4BFFF", "#30434F")
-            val BLACK = palette("#000000", "#141414", "#F2F5F6", "#B8C6CC", "#7CE5D2", "#17332F", "#FFB4AB", "#D4BFFF", "#343A3D")
-            val LIGHT = palette("#F7FAFC", "#EDF4F5", "#162A33", "#4B626D", "#006B59", "#CEF4E9", "#BA1A1A", "#725498", "#CADADD")
-
-            private fun palette(background: String, surface: String, text: String, muted: String,
-                                accent: String, indicator: String, error: String, tertiary: String, outline: String) = Palette(
-                Color.parseColor(background), Color.parseColor(surface), Color.parseColor(text),
-                Color.parseColor(muted), Color.parseColor(accent),
-                Color.parseColor(indicator), Color.parseColor(error), Color.parseColor(tertiary), Color.parseColor(outline),
-            )
-        }
-    }
 
     private companion object {
         const val VPN_PERMISSION = 100

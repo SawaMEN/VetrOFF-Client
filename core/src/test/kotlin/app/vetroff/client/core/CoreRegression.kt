@@ -41,5 +41,10 @@ fun main() {
     }
     check(ConnectionCheckHistory.decode(ConnectionCheckHistory.encode(history)) == history.take(20))
     check(ConnectionCheckHistory.decode("invalid").isEmpty())
+    check((0 until RecoveryPolicy.MAX_RETRIES).map(RecoveryPolicy::delayMillis) == listOf(2000L, 4000L, 8000L, 16000L))
+    check(RecoveryPolicy.delayMillis(-1) == 2000L)
+    check(RecoveryPolicy.delayMillis(Int.MAX_VALUE) == 16000L)
+    check(!RecoveryPolicy.canReset(59_999L))
+    check(RecoveryPolicy.canReset(60_000L))
     println("Core regression checks passed")
 }

@@ -17,7 +17,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import app.vetroff.client.core.ConnectionStatus
-import app.vetroff.client.core.Profile
+import app.vetroff.client.core.RecoveryPolicy
 import app.vetroff.client.core.Protocol
 import app.vetroff.client.core.TrafficCounters
 import app.vetroff.client.core.TrafficSample
@@ -50,8 +50,7 @@ class TunnelService : VpnService() {
     @Volatile private var childProcess: Process? = null
     private val stopDeadline = Runnable(::forceStop)
     private var recoveryEnabled = false
-    private var recoveryRequest: Intent? = null
-    private var recoveryProfile: Profile? = null
+    private var recoveryRequest: TunnelRequest? = null
     private var everReady = false
     private var readyAt = 0L
     private var attempts = 0
@@ -65,7 +64,7 @@ class TunnelService : VpnService() {
             lostAllNetworks = false
             if (waitingForRecovery) scheduleRecovery()
             else if (recoveryEnabled && status == ConnectionStatus.READY &&
-                recoveryProfile?.protocol != Protocol.VETROFF) {
+                recoveryRequest?.profile?.protocol != Protocol.VETROFF) {
                 recover("Сеть восстановилась, перезапуск ядра")
             }
         }
@@ -123,15 +122,10 @@ class TunnelService : VpnService() {
             return START_NOT_STICKY
         }
         ownsTunnel = true
-        val profile = intent.getStringExtra(PROFILE)?.let { id ->
-            val protocol = Protocol.entries.firstOrNull { it.name == intent.getStringExtra("protocol") }
-            val link = intent.getStringExtra("link")
-            if (protocol != null && link != null) Profile(id, "", protocol, link) else null
-        }
-        recoveryEnabled = intent.getBooleanExtra("autoRecover", false)
-        recoveryProfile = profile
-        recoveryRequest = Intent(intent)
-        activeProfileId = profile?.id
+        val request = TunnelRequest.parse(intent)
+        recoveryEnabled = request?.autoRecover == true
+        recoveryRequest = request
+        activeProfileId = request?.profile?.id
         publish(ConnectionStatus.STARTING)
         try {
             startForeground(NOTIFICATION_ID, notification("Запуск туннеля…"))
@@ -140,36 +134,30 @@ class TunnelService : VpnService() {
             stopTunnel(ConnectionStatus.FAILED)
             return START_NOT_STICKY
         }
-        startup = worker.submit { startTunnel(profile, intent) }
+        startup = worker.submit { startTunnel(request) }
         return START_NOT_STICKY
     }
 
-    private fun startTunnel(profile: Profile?, request: Intent) {
-        if (profile == null) {
-            failTunnel("Профиль VPN не найден")
+    private fun startTunnel(request: TunnelRequest?) {
+        if (request == null) {
+            failTunnel("Некорректный профиль или параметры VPN")
             return
         }
+        val profile = request.profile
         try {
             if (closing) return
-            if (!profile.protocol.accepts(profile.link)) {
-                failTunnel("Профиль содержит неподдерживаемую конфигурацию")
-                return
-            }
             if (prepare(this) != null) {
                 failTunnel("Нет разрешения Android на запуск VPN")
                 return
             }
-            val defaults = TunnelSettings.DEFAULT
-            val settings = TunnelSettings(request.getIntExtra("mtu", defaults.mtu),
-                request.getStringExtra("dns4") ?: defaults.dns4, request.getStringExtra("dns6") ?: defaults.dns6)
-            val ipv6 = request.getBooleanExtra("ipv6", true) || profile.protocol == Protocol.VETROFF
+            val settings = request.settings
+            val ipv6 = settings.ipv6
             val builder = Builder().setSession("VetrOFF").setMtu(settings.mtu).setBlocking(false)
                 .addAddress("198.18.0.1", 30).addRoute("0.0.0.0", 0)
             if (ipv6) builder.addAddress("fd00:1822::1", 64).addRoute("::", 0)
             // Omitting every IPv6 address, route and DNS server blocks that family for VPN apps.
             // Never call allowFamily(AF_INET6) here.
-            if (!configureAppRouting(builder, request.getBooleanExtra("include", false),
-                    request.getStringArrayListExtra("apps").orEmpty())) {
+            if (!configureAppRouting(builder, request.include, request.apps)) {
                 failTunnel("Для режима «Только выбранные через VPN» нет установленных приложений")
                 return
             }
@@ -278,9 +266,9 @@ class TunnelService : VpnService() {
     // All recovery decisions run on the main looper; native cleanup runs on the single worker.
     private fun recover(reason: String) {
         if (closing || cleaningForRecovery || waitingForRecovery) return
-        if (status == ConnectionStatus.READY && SystemClock.elapsedRealtime() - readyAt >= 60000L) attempts = 0
+        if (status == ConnectionStatus.READY && RecoveryPolicy.canReset(SystemClock.elapsedRealtime() - readyAt)) attempts = 0
         TunnelLog.add(reason, TunnelLog.Level.ERROR)
-        if (attempts >= MAX_RETRIES || recoveryProfile == null || recoveryRequest == null) {
+        if (attempts >= RecoveryPolicy.MAX_RETRIES || recoveryRequest == null) {
             TunnelLog.add("Лимит восстановления исчерпан", TunnelLog.Level.ERROR)
             stopTunnel(ConnectionStatus.FAILED)
             return
@@ -319,7 +307,7 @@ class TunnelService : VpnService() {
                 .notify(NOTIFICATION_ID, notification("Ожидание сети…"))
             return
         }
-        val delay = (2000L shl attempts).coerceAtMost(16000L)
+        val delay = RecoveryPolicy.delayMillis(attempts)
         main.postDelayed(retry, delay)
     }
 
@@ -333,8 +321,9 @@ class TunnelService : VpnService() {
         waitingForRecovery = false
         lostAllNetworks = false
         attempts++
-        TunnelLog.add("Восстановление VPN: попытка $attempts из $MAX_RETRIES")
-        startup = worker.submit { startTunnel(recoveryProfile, checkNotNull(recoveryRequest)) }
+        TunnelLog.add("Восстановление VPN: попытка $attempts из ${RecoveryPolicy.MAX_RETRIES}")
+        val request = recoveryRequest
+        startup = worker.submit { startTunnel(request) }
     }
 
     private fun stopTunnel(finalStatus: ConnectionStatus) {
@@ -482,6 +471,5 @@ class TunnelService : VpnService() {
         private const val CHANNEL = "tunnel"
         private const val NOTIFICATION_ID = 1
         private const val STOP_TIMEOUT_MS = 8000L
-        private const val MAX_RETRIES = 4
     }
 }
