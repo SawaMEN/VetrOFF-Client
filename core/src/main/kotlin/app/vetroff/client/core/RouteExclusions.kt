@@ -61,13 +61,31 @@ object RouteExclusions {
         }.distinct()
     }
 
-    /** Never exclude the active DNS resolver or enable a disabled IP family. */
-    fun effective(ranges: List<IpRange>, ipv6: Boolean, dns: List<String>, supported: Boolean,
-                  lockdown: Boolean): List<IpRange> {
-        if (!supported || lockdown) return emptyList()
+    enum class Rejection { LOCKDOWN, UNSUPPORTED_ANDROID, IPV6_DISABLED, RESERVED_RANGE, DNS_CONFLICT, REDUNDANT }
+    data class Rejected(val range: IpRange, val reason: Rejection)
+    data class Plan(val requested: Int, val accepted: List<IpRange>, val rejected: List<Rejected>)
+
+    /** Safety checks precede route minimization; no protected traffic is intentionally excluded. */
+    fun plan(ranges: List<IpRange>, ipv6: Boolean, dns: List<String>, supported: Boolean,
+             lockdown: Boolean): Plan {
         val resolvers = dns.map { requireNotNull(IpRange.numeric(it)) }
-        return ranges.filter { range ->
-            (!range.ipv6 || ipv6) && protected.none(range::overlaps) && resolvers.none(range::contains)
+        val accepted = mutableListOf<IpRange>()
+        val rejected = mutableListOf<Rejected>()
+        for (range in ranges.distinct().sortedBy { it.length }) {
+            val reason = when {
+                lockdown -> Rejection.LOCKDOWN
+                !supported -> Rejection.UNSUPPORTED_ANDROID
+                range.ipv6 && !ipv6 -> Rejection.IPV6_DISABLED
+                protected.any(range::overlaps) -> Rejection.RESERVED_RANGE
+                resolvers.any(range::contains) -> Rejection.DNS_CONFLICT
+                accepted.any { it.contains(range.address) } -> Rejection.REDUNDANT
+                else -> null
+            }
+            if (reason == null) accepted.add(range) else rejected.add(Rejected(range, reason))
         }
+        return Plan(ranges.distinct().size, accepted.toList(), rejected.toList())
     }
+
+    fun effective(ranges: List<IpRange>, ipv6: Boolean, dns: List<String>, supported: Boolean,
+                  lockdown: Boolean): List<IpRange> = plan(ranges, ipv6, dns, supported, lockdown).accepted
 }

@@ -23,8 +23,8 @@ internal class SocksTunnel private constructor(private val directory: Path) : Au
             tunnel:
               name: vetroff
               mtu: $mtu
-              ipv4: 198.18.0.1
-              ${if (ipv6) "ipv6: 'fd00:1822::1'" else "# IPv6 disabled"}
+              ipv4: ${app.vetroff.client.core.TunnelRoutePlan.TUN_IPV4}
+              ${if (ipv6) "ipv6: '${app.vetroff.client.core.TunnelRoutePlan.TUN_IPV6}'" else "# IPv6 disabled"}
             socks5:
               address: $HOST
               port: $port
@@ -74,7 +74,7 @@ internal class SocksTunnel private constructor(private val directory: Path) : Au
     }
 
     companion object {
-        const val NAIVE_DNS = "198.18.0.2"
+        const val NAIVE_DNS = app.vetroff.client.core.TunnelRoutePlan.NAIVE_DNS
 
         fun prepare(context: Context, profile: Profile, onStarted: (Process) -> Unit, cancelled: () -> Boolean): SocksTunnel {
             val tunnel = SocksTunnel(Files.createTempDirectory(context.cacheDir.toPath(), "tunnel-"))

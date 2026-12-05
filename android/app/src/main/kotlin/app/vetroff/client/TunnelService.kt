@@ -187,31 +187,43 @@ class TunnelService : VpnService() {
             }
             val startedAt = SystemClock.elapsedRealtime()
             val settings = request.settings
-            val ipv6 = settings.ipv6
+            val plan = app.vetroff.client.core.TunnelRoutePlan.create(profile.protocol, settings.ipv6,
+                settings.dns4, settings.dns6, request.excludedRoutes,
+                android.os.Build.VERSION.SDK_INT >= 33, isLockdownEnabled)
+            val ipv6 = plan.ipv6
             val builder = Builder().setSession("VetrOFF").setMtu(settings.mtu).setBlocking(false)
-                .addAddress("198.18.0.1", 30).addRoute("0.0.0.0", 0)
-            if (ipv6) builder.addAddress("fd00:1822::1", 64).addRoute("::", 0)
+                .addAddress(app.vetroff.client.core.TunnelRoutePlan.TUN_IPV4, 30).addRoute("0.0.0.0", 0)
+            if (ipv6) builder.addAddress(app.vetroff.client.core.TunnelRoutePlan.TUN_IPV6, 64).addRoute("::", 0)
             // Omitting every IPv6 address, route and DNS server blocks that family for VPN apps.
             // Never call allowFamily(AF_INET6) here.
             if (!configureAppRouting(builder, request.include, request.apps)) {
                 failTunnel("Для режима «Только выбранные через VPN» нет установленных приложений")
                 return
             }
-            val dns = if (profile.protocol == Protocol.NAIVE) listOf(SocksTunnel.NAIVE_DNS)
-                else if (ipv6) listOf(settings.dns4, settings.dns6) else listOf(settings.dns4)
+            val dns = plan.dns
             dns.forEach { builder.addDnsServer(it) }
-            val excluded = app.vetroff.client.core.RouteExclusions.effective(request.excludedRoutes, ipv6, dns,
-                android.os.Build.VERSION.SDK_INT >= 33, isLockdownEnabled)
-            if (android.os.Build.VERSION.SDK_INT >= 33) {
-                excluded.forEach { builder.excludeRoute(android.net.IpPrefix(it.address, it.length)) }
-            }
-            if (excluded.size != request.excludedRoutes.size) {
-                TunnelLog.add("Часть IP-исключений не применяется: версия Android, блокировка, DNS или отключённый IPv6")
-            }
             if (profile.protocol != Protocol.VETROFF) {
                 socks = SocksTunnel.prepare(this, profile, { childProcess = it }) { closing }
             }
             if (closing) return
+            // Re-evaluate the system policy immediately before establishing the interface.
+            val routes = app.vetroff.client.core.RouteExclusions.plan(request.excludedRoutes, ipv6, dns,
+                android.os.Build.VERSION.SDK_INT >= 33, isLockdownEnabled)
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                routes.accepted.forEach { builder.excludeRoute(android.net.IpPrefix(it.address, it.length)) }
+            }
+            val routeWarnings = routes.rejected.groupingBy { it.reason }.eachCount().entries.joinToString(", ") {
+                val title = when (it.key) {
+                    app.vetroff.client.core.RouteExclusions.Rejection.LOCKDOWN -> "системная блокировка"
+                    app.vetroff.client.core.RouteExclusions.Rejection.UNSUPPORTED_ANDROID -> "версия Android"
+                    app.vetroff.client.core.RouteExclusions.Rejection.IPV6_DISABLED -> "IPv6 отключён"
+                    app.vetroff.client.core.RouteExclusions.Rejection.RESERVED_RANGE -> "служебная сеть"
+                    app.vetroff.client.core.RouteExclusions.Rejection.DNS_CONFLICT -> "пересечение DNS"
+                    app.vetroff.client.core.RouteExclusions.Rejection.REDUNDANT -> "покрыто другой подсетью"
+                }
+                "$title: ${it.value}"
+            }
+            if (routeWarnings.isNotEmpty()) TunnelLog.add("IP-исключения: $routeWarnings")
             val descriptor = builder.establish()
             if (descriptor == null) {
                 failTunnel("Android не создал VPN-интерфейс")
@@ -231,7 +243,8 @@ class TunnelService : VpnService() {
                     appliedParameters = "MTU ${settings.mtu} · " +
                         (if (ipv6) "IPv4/IPv6" else "IPv4") +
                         "\nDNS: " + dns.joinToString(", ") +
-                        "\nIP-исключения: ${excluded.size} из ${request.excludedRoutes.size}" +
+                        "\nIP-исключения: ${routes.accepted.size} из ${routes.requested}" +
+                        (if (routeWarnings.isEmpty()) "" else "\nПропущено: $routeWarnings") +
                         "\nЗапуск: ${readyAt - startedAt} мс"
                     activeSocks = socks
                     monitor = worker.scheduleWithFixedDelay(::checkSession, 1, 1, TimeUnit.SECONDS)
