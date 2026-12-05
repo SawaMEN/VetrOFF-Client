@@ -23,13 +23,17 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import kotlin.math.roundToInt
 
-internal class StartupSplash(private val activity: Activity, private val host: FrameLayout) {
+internal class StartupSplash(
+    private val activity: Activity,
+    private val host: FrameLayout,
+    private val reduceMotion: Boolean,
+) {
     private var cover: FrameLayout? = null
     private var rotation: ObjectAnimator? = null
     private val finish = Runnable(::remove)
 
     fun show() {
-        val animated = ValueAnimator.areAnimatorsEnabled()
+        val animated = !reduceMotion && ValueAnimator.areAnimatorsEnabled()
         val fan = ImageView(activity).apply {
             setImageResource(R.drawable.vetroff_fan)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO

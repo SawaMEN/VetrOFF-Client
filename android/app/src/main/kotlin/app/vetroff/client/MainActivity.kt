@@ -155,14 +155,23 @@ class MainActivity : Activity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        val dark = when (display.getInt("theme", 0)) {
+        val theme = selectedTheme()
+        val dark = when (theme) {
             1 -> false
-            2 -> true
+            2, 3 -> true
             else -> resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         }
-        setTheme(if (dark) R.style.AppTheme else R.style.LightAppTheme)
+        setTheme(when {
+            theme == 3 -> R.style.BlackAppTheme
+            dark -> R.style.AppTheme
+            else -> R.style.LightAppTheme
+        })
         super.onCreate(savedInstanceState)
-        palette = if (dark) Palette.DARK else Palette.LIGHT
+        palette = when {
+            theme == 3 -> Palette.BLACK
+            dark -> Palette.DARK
+            else -> Palette.LIGHT
+        }
         if (!dark && Build.VERSION.SDK_INT < 35) {
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
@@ -198,7 +207,8 @@ class MainActivity : Activity() {
                 savedInstanceState.getStringArrayList("routingExclude").orEmpty().toSet())
         }
         root = column().apply {
-            background = BrandBackground(palette.background, palette.accent, palette.tertiary)
+            if (theme == 3) setBackgroundColor(palette.background)
+            else background = BrandBackground(palette.background, palette.accent, palette.tertiary)
             setOnApplyWindowInsetsListener { view, insets ->
                 if (Build.VERSION.SDK_INT >= 35) {
                     val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
@@ -215,7 +225,7 @@ class MainActivity : Activity() {
             window.insetsController?.setSystemBarsAppearance(if (dark) 0 else flags, flags)
         }
         if (savedInstanceState == null && intent.action == Intent.ACTION_MAIN) {
-            startupSplash = StartupSplash(this, frame).also { it.show() }
+            startupSplash = StartupSplash(this, frame, display.getBoolean("reduceMotion", false)).also { it.show() }
         }
         if (savedInstanceState == null) importShared(intent)
     }
@@ -520,7 +530,7 @@ class MainActivity : Activity() {
         }
         shortcut(Page.DNS, if (active?.protocol == Protocol.NAIVE) "Встроенный DNS NaiveProxy" else settings.dns4)
         shortcut(Page.APPS, profiles.appRouting().mode.title)
-        shortcut(Page.GENERAL, themeLabels[display.getInt("theme", 0)])
+        shortcut(Page.GENERAL, themeLabels[selectedTheme()])
         panel.addView(button("Закрыть", true, dialog::dismiss))
         showBottomPanel(dialog, panel)
     }
@@ -1339,9 +1349,11 @@ class MainActivity : Activity() {
         refresh()
     }
 
+    private fun selectedTheme(): Int = display.getInt("theme", 0).takeIf { it in themeLabels.indices } ?: 0
+
     private fun themeDialog() {
         AlertDialog.Builder(this).setTitle("Оформление")
-            .setSingleChoiceItems(themeLabels, display.getInt("theme", 0)) { dialog, selected ->
+            .setSingleChoiceItems(themeLabels, selectedTheme()) { dialog, selected ->
                 display.edit().putInt("theme", selected).apply()
                 dialog.dismiss()
                 recreate()
@@ -1349,7 +1361,19 @@ class MainActivity : Activity() {
     }
 
     private fun showGeneralSettings(content: LinearLayout) {
-        content.addView(settingRow(R.drawable.native_settings, "Оформление", themeLabels[display.getInt("theme", 0)], true, ::themeDialog))
+        content.addView(settingRow(R.drawable.native_settings, "Оформление", themeLabels[selectedTheme()], true, ::themeDialog))
+        gap(content, 8)
+        content.addView(settingRow(R.drawable.native_settings, "Уменьшение движения",
+            if (display.getBoolean("reduceMotion", false)) "Включено · статичная заставка" else "По настройкам Android",
+            true) {
+            val current = display.getBoolean("reduceMotion", false)
+            AlertDialog.Builder(this).setTitle("Уменьшение движения")
+                .setSingleChoiceItems(arrayOf("По настройкам Android", "Без анимации заставки"), if (current) 1 else 0) { dialog, selected ->
+                    display.edit().putBoolean("reduceMotion", selected == 1).apply()
+                    dialog.dismiss()
+                    render()
+                }.setNegativeButton("Отмена", null).show()
+        })
         gap(content, 8)
         content.addView(settingRow(R.drawable.native_arrow_down, "Автообновление подписок",
             if (SubscriptionUpdates.enabled(this)) "Включено · по интервалам подписок" else "Выключено",
@@ -1871,6 +1895,7 @@ class MainActivity : Activity() {
                                val accent: Int, val indicator: Int, val error: Int, val tertiary: Int, val outline: Int) {
         companion object {
             val DARK = palette("#091219", "#17232D", "#EAF3F7", "#B7C9D3", "#7CE5D2", "#203C3C", "#FFB4AB", "#D4BFFF", "#30434F")
+            val BLACK = palette("#000000", "#141414", "#F2F5F6", "#B8C6CC", "#7CE5D2", "#17332F", "#FFB4AB", "#D4BFFF", "#343A3D")
             val LIGHT = palette("#F7FAFC", "#EDF4F5", "#162A33", "#4B626D", "#006B59", "#CEF4E9", "#BA1A1A", "#725498", "#CADADD")
 
             private fun palette(background: String, surface: String, text: String, muted: String,
@@ -1891,6 +1916,6 @@ class MainActivity : Activity() {
         const val EXPORT_CONFIG_DOCUMENT = 105
         const val EXPORT_ROUTING_DOCUMENT = 106
         const val RESTORE_ROUTING_DOCUMENT = 107
-        val themeLabels = arrayOf("Системная", "Светлая", "Тёмная")
+        val themeLabels = arrayOf("Системная", "Светлая", "Тёмная", "Чёрная (AMOLED)")
     }
 }
