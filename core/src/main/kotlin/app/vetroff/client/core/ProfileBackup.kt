@@ -50,8 +50,13 @@ object ProfileJson {
         } else {
             Protocol.stored(protocolName)
         }
+        val rawMtu = item.opt("mtuOverride")
+        val mtu = if (rawMtu is Int && rawMtu in 1280..1500) rawMtu else null
+        if (strict && rawMtu != null && rawMtu != JSONObject.NULL && mtu == null) {
+            throw JSONException("Invalid profile MTU")
+        }
         Profile(item.getString("id"), item.getString("name"), protocol, item.getString("link"),
-            item.optString("subscription"), item.optBoolean("removedFromSubscription"))
+            item.optString("subscription"), item.optBoolean("removedFromSubscription"), mtu)
     }
 
     fun readSubscriptions(items: JSONArray): List<Subscription> = read(items) { item ->
@@ -68,6 +73,7 @@ object ProfileJson {
         JSONObject().put("id", it.id).put("name", it.name).put("protocol", it.protocol.name)
             .put("link", it.link).put("subscription", it.subscription)
             .put("removedFromSubscription", it.removedFromSubscription)
+            .put("mtuOverride", it.mtuOverride)
     })
 
     fun writeSubscriptions(items: List<Subscription>): JSONArray = JSONArray(items.map {

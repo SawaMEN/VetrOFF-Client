@@ -10,7 +10,10 @@ data class Profile(
     val link: String,
     val subscription: String = "",
     val removedFromSubscription: Boolean = false,
-)
+    val mtuOverride: Int? = null,
+) {
+    init { require(mtuOverride == null || mtuOverride in 1280..1500) }
+}
 
 data class Subscription(
     val id: String,
@@ -125,7 +128,8 @@ data class Profiles(
         val previous = entries.filter { it.subscription == source.id }.associateBy { it.link }
         val refreshed = result.distinctBy { it.link }.map {
             val id = previous[it.link]?.id ?: UUID.randomUUID().toString()
-            Profile(id, it.name, it.protocol, it.link, source.id)
+            Profile(id, it.name, it.protocol, it.link, source.id,
+                mtuOverride = previous[it.link]?.mtuOverride)
         }
         val active = previous.values.firstOrNull { it.id == activeProfileId }
         val kept = if (active != null && refreshed.none { it.id == active.id }) {

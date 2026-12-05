@@ -615,6 +615,12 @@ class MainActivity : Activity() {
             })
             gap(content, 8)
         }
+        val globalMtu = TunnelSettingsStore(this).read().mtu
+        content.addView(settingRow(R.drawable.settings_layers, "MTU профиля",
+            profile.mtuOverride?.toString() ?: "Общий · $globalMtu", editable && !profile.removedFromSubscription) {
+            profileMtuDialog(profile)
+        })
+        gap(content, 8)
         val measurement = diagnosticCard(content, "Проверка сервера", "")
         val check = Button(this).apply {
             isAllCaps = false
@@ -660,6 +666,28 @@ class MainActivity : Activity() {
                 }
             })
         }
+    }
+
+    private fun profileMtuDialog(profile: Profile) {
+        val form = form()
+        val field = field(form, "1280–1500 или пусто для общего MTU", profile.mtuOverride?.toString().orEmpty())
+        field.inputType = InputType.TYPE_CLASS_NUMBER
+        formDialog("MTU профиля", form, "Сохранить") {
+            val value = field.text.toString().trim()
+            val mtu = value.toIntOrNull()
+            if (value.isNotEmpty() && (mtu == null || mtu !in TunnelSettings.MTU_RANGE)) {
+                field.error = "Допустимый диапазон 1280–1500"
+                false
+            } else if (TunnelClient.status.isActive || launching || loadingSubscription || readingDocument) {
+                toast("Остановите VPN перед изменением профиля.")
+                false
+            } else {
+                update { state -> state.copy(entries = state.entries.map {
+                    if (it.id == profile.id && !it.removedFromSubscription) it.copy(mtuOverride = mtu) else it
+                }) }
+                true
+            }
+        }.show()
     }
 
     private fun shareConfiguration(title: String, data: String, id: String, isSubscription: Boolean = false) {
@@ -1416,6 +1444,18 @@ class MainActivity : Activity() {
                 }.show()
             })
             gap(content, 8)
+            val vetroff = profiles.read().selected?.protocol == Protocol.VETROFF
+            content.addView(settingRow(R.drawable.settings_layers, "IPv6",
+                if (vetroff) "VetroffProxy · включён" else if (settings.ipv6) "Через VPN" else "Блокируется для VPN-приложений",
+                editable && !vetroff) {
+                AlertDialog.Builder(this).setTitle("IPv6")
+                    .setMessage("В режиме только IPv4 Android блокирует IPv6 для приложений в VPN. Исключённые приложения и соединение самого ядра не ограничиваются. VetroffProxy сохраняет двухстековый режим.")
+                    .setPositiveButton(if (settings.ipv6) "Только IPv4" else "Включить IPv6") { _, _ ->
+                        store.save(settings.copy(ipv6 = !settings.ipv6))
+                        render()
+                    }.setNegativeButton("Отмена", null).show()
+            })
+            gap(content, 8)
             content.addView(settingRow(R.drawable.native_power, "Восстановление VPN",
                 if (settings.autoRecover) "Включено · до 4 попыток" else "Выключено", editable) {
                 AlertDialog.Builder(this).setTitle("Восстановление VPN")
@@ -1426,10 +1466,24 @@ class MainActivity : Activity() {
                     }.setNegativeButton("Отмена", null).show()
             })
         } else {
+            val protocol = profiles.read().selected?.protocol
+            val customDns = protocol != Protocol.NAIVE
+            val ipv6Enabled = settings.ipv6 || protocol == Protocol.VETROFF
+            if (!customDns) content.addView(label("NaiveProxy использует встроенный DNS. Настройки ниже применяются к другим протоколам.", 14, palette.muted))
+            else {
+                content.addView(settingRow(R.drawable.settings_dns, "Восстановить DNS по умолчанию",
+                    "Quad9 · IPv4 и IPv6", editable) {
+                    confirm("Сбросить DNS?", "Оба адреса вернутся к значениям по умолчанию.", "Сбросить") {
+                        store.save(settings.copy(dns4 = TunnelSettings.DEFAULT.dns4, dns6 = TunnelSettings.DEFAULT.dns6))
+                        render()
+                    }
+                })
+                gap(content, 8)
+            }
             for (ipv6 in listOf(false, true)) {
                 val name = if (ipv6) "DNS IPv6" else "DNS IPv4"
                 val value = if (ipv6) settings.dns6 else settings.dns4
-                content.addView(settingRow(R.drawable.settings_dns, name, value, editable) {
+                content.addView(settingRow(R.drawable.settings_dns, name, value, editable && customDns && (!ipv6 || ipv6Enabled)) {
                     val form = form()
                     val field = field(form, name, value)
                     formDialog(name, form, "Сохранить") {
@@ -1446,7 +1500,7 @@ class MainActivity : Activity() {
                 })
                 gap(content, 8)
             }
-            content.addView(label("NaiveProxy использует встроенный DNS.", 13, palette.muted))
+            if (!ipv6Enabled) content.addView(label("DNS IPv6 не используется в режиме только IPv4.", 13, palette.muted))
         }
         gap(content, 8)
         if (!editable) content.addView(label("Остановите VPN, чтобы изменить параметры.", 13, palette.muted))

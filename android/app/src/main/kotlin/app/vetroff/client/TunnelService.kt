@@ -162,9 +162,12 @@ class TunnelService : VpnService() {
             val defaults = TunnelSettings.DEFAULT
             val settings = TunnelSettings(request.getIntExtra("mtu", defaults.mtu),
                 request.getStringExtra("dns4") ?: defaults.dns4, request.getStringExtra("dns6") ?: defaults.dns6)
+            val ipv6 = request.getBooleanExtra("ipv6", true) || profile.protocol == Protocol.VETROFF
             val builder = Builder().setSession("VetrOFF").setMtu(settings.mtu).setBlocking(false)
-                .addAddress("198.18.0.1", 30).addAddress("fd00:1822::1", 64)
-                .addRoute("0.0.0.0", 0).addRoute("::", 0)
+                .addAddress("198.18.0.1", 30).addRoute("0.0.0.0", 0)
+            if (ipv6) builder.addAddress("fd00:1822::1", 64).addRoute("::", 0)
+            // Omitting every IPv6 address, route and DNS server blocks that family for VPN apps.
+            // Never call allowFamily(AF_INET6) here.
             if (!configureAppRouting(builder, request.getBooleanExtra("include", false),
                     request.getStringArrayListExtra("apps").orEmpty())) {
                 failTunnel("Для режима «Только выбранные через VPN» нет установленных приложений")
@@ -175,7 +178,10 @@ class TunnelService : VpnService() {
             }
             if (closing) return
             if (profile.protocol == Protocol.NAIVE) builder.addDnsServer(SocksTunnel.NAIVE_DNS)
-            else builder.addDnsServer(settings.dns4).addDnsServer(settings.dns6)
+            else {
+                builder.addDnsServer(settings.dns4)
+                if (ipv6) builder.addDnsServer(settings.dns6)
+            }
             val descriptor = builder.establish()
             if (descriptor == null) {
                 failTunnel("Android не создал VPN-интерфейс")
