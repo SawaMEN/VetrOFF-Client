@@ -127,5 +127,6 @@ fun main() {
     check(runCatching { DomainPolicy.parse("DIRECT https://example.org") }.isFailure)
     check(runCatching { DomainPolicy.parse("DIRECT *") }.isFailure)
     check(runCatching { DomainPolicy.parse(List(257) { "DIRECT example.org" }.joinToString("\n")) }.isFailure)
+    dnsRegression()
     println("Core regression checks passed")
 }
