@@ -95,11 +95,11 @@ internal class ServerProbeController(
 
     private fun measureVetroff(profile: Profile): Long {
         val binary = File(context.applicationInfo.nativeLibraryDir, "libvetroff_probe.so")
-        val child = ProcessBuilder(binary.absolutePath)
+        val child = ProcessBuilder(listOf(binary.absolutePath) + ServerLatency.probeUrls)
             .redirectError(File("/dev/null")).start()
         try {
             child.outputStream.use { it.write(profile.link.toByteArray(Charsets.UTF_8)) }
-            if (!child.waitFor(9, TimeUnit.SECONDS) || child.exitValue() != 0) throw IOException("Probe failed")
+            if (!child.waitFor(16, TimeUnit.SECONDS) || child.exitValue() != 0) throw IOException("Probe failed")
             return child.inputStream.bufferedReader().use { it.readLine()?.toLongOrNull() }
                 ?.takeIf { it in 1..9000 } ?: throw IOException("Probe returned an invalid duration")
         } finally {

@@ -5,14 +5,14 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.URI
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
 object ServerLatency {
-    const val HOST = "www.gstatic.com"
-    const val PATH = "/generate_204"
+    val probeUrls = listOf("https://www.gstatic.com/generate_204", "https://cp.cloudflare.com/generate_204")
     private val deadlines by lazy {
         ScheduledThreadPoolExecutor(1) { task ->
             Thread(task, "ServerLatencyDeadline").apply { isDaemon = true }
@@ -35,7 +35,25 @@ object ServerLatency {
     }
 
     /** Measures the first successful HTTPS status line via a temporary authenticated SOCKS listener. */
-    fun measure(port: Int, username: String, password: String): Long {
+    fun measure(port: Int, username: String, password: String): Long =
+        firstAvailable { measureEndpoint(port, username, password, it) }
+
+    internal fun firstAvailable(attempt: (URI) -> Long): Long {
+        var lastFailure: IOException? = null
+        for (url in probeUrls) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            try {
+                return attempt(URI.create(url))
+            } catch (failure: IOException) {
+                lastFailure = failure
+            }
+        }
+        throw IOException("HTTPS probe did not receive an expected response", lastFailure)
+    }
+
+    private fun measureEndpoint(port: Int, username: String, password: String, endpoint: URI): Long {
+        val host = endpoint.host
+        val path = endpoint.rawPath
         val start = System.nanoTime()
         Socket().use { socket ->
             val timeout = deadlines.schedule({ runCatching { socket.close() }; Unit }, 7, TimeUnit.SECONDS)
@@ -43,13 +61,13 @@ object ServerLatency {
                 socket.soTimeout = 5000
                 socket.connect(InetSocketAddress(ProxyConfig.HOST, port), 1000)
                 authenticate(socket, username, password)
-                connect(socket, HOST, 443)
+                connect(socket, host, 443)
                 val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-                (factory.createSocket(socket, HOST, 443, true) as SSLSocket).use { tls ->
+                (factory.createSocket(socket, host, 443, true) as SSLSocket).use { tls ->
                     tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
                     tls.startHandshake()
                     tls.outputStream.write(
-                        "GET $PATH HTTP/1.1\r\nHost: $HOST\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII),
+                        "GET $path HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII),
                     )
                     val line = readStatusLine(tls.inputStream.buffered())
                     if (line.substringBefore(' ') != "HTTP/1.1" && line.substringBefore(' ') != "HTTP/1.0") {

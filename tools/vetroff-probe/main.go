@@ -12,9 +12,7 @@ import (
 	vetroff "github.com/SawaMEN/VetroffProxy"
 )
 
-const probeURL = "https://www.gstatic.com/generate_204"
-
-func probe() error {
+func probe(urls []string) error {
 	const maxLink = 64 * 1024
 	data, err := io.ReadAll(io.LimitReader(os.Stdin, maxLink+1))
 	if err != nil || len(data) > maxLink {
@@ -33,27 +31,36 @@ func probe() error {
 			return http.ErrUseLastResponse
 		},
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	for _, url := range urls {
+		if millis, err := measure(client, url, 6*time.Second); err == nil {
+			fmt.Println(millis)
+			return nil
+		}
+	}
+	return fmt.Errorf("HTTPS probe did not receive an expected response")
+}
+
+func measure(client *http.Client, url string, timeout time.Duration) (int64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	started := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("invalid response")
+		return 0, fmt.Errorf("invalid response")
 	}
-	fmt.Println(max(1, time.Since(started).Milliseconds()))
-	return nil
+	return max(1, time.Since(started).Milliseconds()), nil
 }
 
 func main() {
-	if probe() != nil {
+	if probe(os.Args[1:]) != nil {
 		os.Exit(1)
 	}
 }

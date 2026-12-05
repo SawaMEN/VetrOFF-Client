@@ -51,7 +51,6 @@ import app.vetroff.client.core.ProfileBackup
 import app.vetroff.client.core.Profiles
 import app.vetroff.client.core.Protocol
 import app.vetroff.client.core.ServerOrder
-import app.vetroff.client.core.ServerLatency
 import app.vetroff.client.core.ServerProbeResult
 import app.vetroff.client.core.Subscription
 import app.vetroff.client.core.SubscriptionImport
@@ -1151,7 +1150,7 @@ class MainActivity : Activity() {
         gap(content, 12)
         section(content, "Проверка сервера")
         val probe = diagnosticCard(content, "HTTPS-запрос через выбранный профиль", "")
-        content.addView(label("Запрос к ${ServerLatency.HOST} выполняется отдельно от текущего VPN.", 13, palette.muted))
+        content.addView(label("Google, затем Cloudflare при сбое. Проверка выполняется отдельно от текущего VPN.", 13, palette.muted))
         val check = Button(this).apply {
             isAllCaps = false
             setTextColor(palette.accent)

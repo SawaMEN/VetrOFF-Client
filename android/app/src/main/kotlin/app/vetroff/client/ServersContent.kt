@@ -149,7 +149,7 @@ internal class ServersContent(
         val caption = when (result) {
             is ServerProbeResult.Success -> "${result.millis} мс"
             ServerProbeResult.Running -> "Проверка…"
-            ServerProbeResult.Failed -> "Нет ответа"
+            ServerProbeResult.Failed -> "Тест не прошёл"
             null -> "—"
         }
         addView(label(caption, 12, if (result == ServerProbeResult.Failed) error else muted).apply {

@@ -25,7 +25,7 @@ internal object ConnectionDiagnostics {
     fun probe(result: ServerProbeResult?): String = when (result) {
         null -> "Проверка не запускалась"
         ServerProbeResult.Running -> "Проверка выполняется…"
-        ServerProbeResult.Failed -> "Не получен ожидаемый ответ"
+        ServerProbeResult.Failed -> "Проверка не прошла"
         is ServerProbeResult.Success -> "${result.millis} мс · HTTPS 204"
     }
 }
