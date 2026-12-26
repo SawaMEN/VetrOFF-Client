@@ -19,7 +19,7 @@ jobs:
           java-version: '17'
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.2'
+          go-version: '1.27.5'
           cache: false
       - name: Install Android SDK packages
         run: |
@@ -33,4 +33,4 @@ jobs:
           path: |
             build/VetrOFF-Android-arm64-debug.apk
             build/apk-size-report.json
-            build/sudoku-v0.5.2-1-android-source.tar.gz
+            build/sudoku-v0.5.2-2-android-source.tar.gz

@@ -7,8 +7,10 @@ import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
+import app.vetroff.client.core.ChainConfig
 import app.vetroff.client.core.ConnectionStatus
 import app.vetroff.client.core.Profile
+import app.vetroff.client.core.Protocol
 import app.vetroff.client.core.TrafficSample
 
 /** Snapshot of the separate VPN process. Profiles and preferences stay in the application process. */
@@ -26,6 +28,14 @@ internal object TunnelClient {
     var lockdown = false
         private set
     var appliedParameters: String? = null
+        private set
+    var connectedSinceElapsed: Long = 0L
+        private set
+    var vetroffStatusJson: String? = null
+        private set
+    var lanActive: Boolean = false
+        private set
+    var chainSummary: String? = null
         private set
     private var revision = 0L
     private var process = 0L
@@ -61,29 +71,64 @@ internal object TunnelClient {
         status = ConnectionStatus.entries.firstOrNull { it.name == state.getString("status") } ?: ConnectionStatus.IDLE
         activeProfileId = state.getString("profile")
         appliedParameters = state.getString("appliedParameters")
+        connectedSinceElapsed = state.getLong("connectedSince", 0L)
+        vetroffStatusJson = state.getString("vetroffStatus")
+        lanActive = state.getBoolean("lanActive", false)
+        chainSummary = state.getString("chainSummary")
         traffic = if (state.containsKey("rx")) TrafficSample(state.getLong("rx"), state.getLong("tx"),
             state.getLong("rx_rate", -1).takeIf { it >= 0 }, state.getLong("tx_rate", -1).takeIf { it >= 0 }) else null
         if (previous == ConnectionStatus.STOPPING && status == ConnectionStatus.IDLE && !state.getBoolean("handled")) {
-            TunnelLog.add("Процесс VPN завершился при отключении", TunnelLog.Level.ERROR)
+            TunnelLog.add("Процесс VPN завершился при отключении", TunnelLog.Level.ERROR, TunnelLog.Source.VPN)
         }
         return previous != status || changed
     }
 
     fun startIntent(context: Context, profile: Profile): Intent {
-        val routing = ProfileStore(context).appRouting()
+        val profileStore = ProfileStore(context)
+        val routing = profileStore.appRouting()
         val store = TunnelSettingsStore(context)
         val tunnel = store.read()
+        val lan = store.lanProxy()
+        val displayPrefs = context.getSharedPreferences("display", Context.MODE_PRIVATE)
+        val dynamicNotification = displayPrefs.getBoolean("dynamicNotification", true)
         val (dns4, dns6) = profile.effectiveDns(tunnel.dns4, tunnel.dns6)
-        return Intent(context, TunnelService::class.java).putExtra(TunnelService.PROFILE, profile.id)
+        val chain = store.chain()
+        val allProfiles = profileStore.read().entries
+        val resolvedExit = if (chain.enabled) {
+            val exitCandidate = allProfiles.firstOrNull { it.id == chain.exitProfileId }
+            if (exitCandidate != null && ChainConfig.canChain(profile, exitCandidate)) exitCandidate else null
+        } else null
+        val effectiveProtocol = resolvedExit?.protocol ?: profile.protocol
+        return Intent(context, TunnelService::class.java)
+            .putExtra(TunnelService.PROFILE, profile.id)
+            .putExtra("profileName", profile.name)
             .putExtra("protocol", profile.protocol.name)
             .putExtra("link", app.vetroff.client.core.HysteriaTls.effectiveLink(profile))
+            .putExtra("hy2UpMbps", profile.hysteriaUpMbps ?: 0)
+            .putExtra("hy2DownMbps", profile.hysteriaDownMbps ?: 0)
             .putExtra("include", routing.mode == AppRoutingMode.INCLUDE)
             .putStringArrayListExtra("apps", ArrayList(routing.selection))
-            .putExtra("mtu", profile.mtuOverride ?: tunnel.mtu).putExtra("dns4", dns4).putExtra("dns6", dns6)
+            .putExtra("mtu", profile.mtuOverride ?: tunnel.mtu)
+            .putExtra("dns4", dns4)
+            .putExtra("dns6", dns6)
             .putExtra("autoRecover", tunnel.autoRecover)
-            .putExtra("dnsFilterRules", store.dnsFilterRules())
+            .putExtra("vetroffTcpOnly", tunnel.vetroffTcpOnly)
+            .putExtra("dnsFilterRules", store.effectiveDnsFilterRules())
             .putStringArrayListExtra("excludedRoutes", ArrayList(store.excludedRoutes().map { it.toString() }))
-            .putExtra("ipv6", tunnel.ipv6 || profile.protocol == app.vetroff.client.core.Protocol.VETROFF)
+            .putExtra("ipv6", tunnel.ipv6 || effectiveProtocol == Protocol.VETROFF)
+            .putExtra("lanEnabled", lan.enabled)
+            .putExtra("lanPort", lan.port)
+            .putExtra("lanUser", lan.username)
+            .putExtra("lanPassword", lan.password)
+            .putExtra("dynamicNotification", dynamicNotification)
+            .apply {
+                if (resolvedExit != null) {
+                    putExtra("chainExitId", resolvedExit.id)
+                    putExtra("chainExitName", resolvedExit.name)
+                    putExtra("chainExitProtocol", resolvedExit.protocol.name)
+                    putExtra("chainExitLink", resolvedExit.link)
+                }
+            }
     }
 
     private var logRevision = -1L
@@ -100,10 +145,13 @@ internal object TunnelClient {
         var changed = false
         if (response != null && response.containsKey("entries")) {
             remoteLog = response.getStringArrayList("entries").orEmpty().mapNotNull { line ->
-            val fields = line.split('\t', limit = 3)
-            val level = TunnelLog.Level.entries.firstOrNull { it.name == fields.getOrNull(1) }
-            if (fields.size == 3 && level != null) TunnelLog.Entry(fields[0], level, fields[2]) else null
-        }
+                val fields = line.split('\t', limit = 4)
+                val level = TunnelLog.Level.entries.firstOrNull { it.name == fields.getOrNull(1) }
+                val source = TunnelLog.Source.entries.firstOrNull { it.name == fields.getOrNull(2) }
+                if (fields.size == 4 && level != null && source != null) {
+                    TunnelLog.Entry(fields[0], level, source, fields[3])
+                } else null
+            }
             logRevision = response.getLong("revision", -1)
             logProcess = response.getLong("process", Long.MIN_VALUE)
             changed = true
@@ -111,7 +159,7 @@ internal object TunnelClient {
         val (localRevision, localEntries) = TunnelLog.snapshotSince(if (changed) -1 else localLogRevision)
         if (localEntries != null) {
             localLogRevision = localRevision
-            combinedLog = (remoteLog + localEntries).sortedBy { it.time }.takeLast(60)
+            combinedLog = (remoteLog + localEntries).sortedBy { it.time }.takeLast(300)
         }
         return combinedLog
     }
@@ -147,7 +195,7 @@ class TunnelStateProvider : ContentProvider() {
             putLong("process", process)
             putLong("revision", revision)
             entries?.let { rows ->
-                putStringArrayList("entries", ArrayList(rows.map { "${it.time}\t${it.level.name}\t${it.message}" }))
+                putStringArrayList("entries", ArrayList(rows.map { "${it.time}\t${it.level.name}\t${it.source.name}\t${it.message}" }))
             }
         }
         "clear" -> Bundle().also { TunnelLog.clear() }

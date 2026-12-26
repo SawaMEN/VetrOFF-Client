@@ -4,9 +4,9 @@ set -euo pipefail
 ndk="$1"
 work="$2"
 hev="$work/hev"
-revision=75dbc1e9ace6c70d3d1b94df7c283efe1de7effc
+revision=74a76b9eca60f34b72f333f8664d353a0c9adf20
 if [[ ! -d "$hev/.git" ]]; then
-    git clone --quiet --depth=1 --branch 2.20.0 https://github.com/heiher/hev-socks5-tunnel.git "$hev"
+    git clone --quiet --depth=1 --branch 2.21.0 https://github.com/heiher/hev-socks5-tunnel.git "$hev"
 fi
 test "$(git -C "$hev" rev-parse HEAD)" = "$revision"
 git -C "$hev" submodule update --init --recursive --depth=1 --quiet

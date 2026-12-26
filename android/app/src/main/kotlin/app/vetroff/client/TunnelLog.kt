@@ -6,21 +6,60 @@ import java.util.Locale
 
 internal object TunnelLog {
     enum class Level(val title: String) {
-        INFO("Информация"), ERROR("Ошибка"),
+        DEBUG("Отладка"),
+        INFO("Информация"),
+        WARN("Предупреждение"),
+        ERROR("Ошибка"),
     }
 
-    data class Entry(val time: String, val level: Level, val message: String) {
-        fun text(): String = "$time  ${level.title}  $message"
+    enum class Source(val title: String) {
+        VPN("VPN"),
+        CORE("Ядро"),
+        DNS("DNS"),
+        LAN("LAN"),
+        SUBSCRIPTION("Подписки"),
+        APP("Клиент"),
     }
 
-    private val events = ArrayDeque<Entry>()
+    data class Entry(
+        val time: String,
+        val level: Level,
+        val source: Source,
+        val message: String,
+    ) {
+        fun text(): String = "$time  [${source.title}]  ${level.title}  $message"
+    }
+
+    private const val CAPACITY = 300
+    private val events = ArrayDeque<Entry>(CAPACITY)
     private val clock = SimpleDateFormat("HH:mm:ss", Locale.ROOT)
     private var revision = 0L
 
+    private val credentialPattern = Regex(
+        """((?:vetroff|naive\+https|naive\+quic|https|quic|hysteria2|hy2|socks5?|http)://)[^\s"'<>@]+@""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val sudokuPattern = Regex("""sudoku://[A-Za-z0-9_-]+""", RegexOption.IGNORE_CASE)
+    private val secretFieldPattern = Regex(
+        """("(?:password|pass|auth|token|key|secret|obfs-password)"\s*:\s*")[^"]*(")""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun sanitize(raw: String): String {
+        val trimmed = raw.trim().take(400)
+        if (trimmed.isEmpty()) return ""
+        return trimmed
+            .replace(credentialPattern, "$1***@")
+            .replace(sudokuPattern, "sudoku://***")
+            .replace(secretFieldPattern, "$1***$2")
+    }
+
     @Synchronized
-    fun add(event: String, level: Level = Level.INFO) {
-        if (events.size == 60) events.removeFirst()
-        events.addLast(Entry(clock.format(Date()), level, event))
+    fun add(event: String, level: Level = Level.INFO, source: Source = Source.VPN) {
+        val clean = sanitize(event)
+        if (clean.isEmpty()) return
+        if (events.size >= CAPACITY) events.removeFirst()
+        events.addLast(Entry(clock.format(Date()), level, source, clean))
         revision++
     }
 

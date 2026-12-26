@@ -1,0 +1,273 @@
+{
+  "version": 5,
+  "updated": "2026-10-05",
+  "catalogueNotes": "VPN-aware packages follow the RKS Global 16 April 2026 repeat analysis, which found VPN detection in all 30 sampled apps. First-party domains are routing targets associated with those apps and do not imply that every hostname performs VPN detection.",
+  "ruVpnAwarePackages": [
+    "com.avito.android",
+    "com.idamob.tinkoff.android",
+    "com.uma.musicvk",
+    "com.vk.vkvideo",
+    "com.vkontakte.android",
+    "com.wildberries.ru",
+    "com.yandex.browser",
+    "ru.alfabank.mobile.android",
+    "ru.beru.android",
+    "ru.dublgis.dgismobile",
+    "ru.foodfox.client",
+    "ru.kinopoisk",
+    "ru.mail.mailapp",
+    "ru.megafon.mlk",
+    "ru.megamarket.marketplace",
+    "ru.mts.mymts",
+    "ru.nspk.mirpay",
+    "ru.ok.android",
+    "ru.oneme.app",
+    "ru.ozon.app.android",
+    "ru.rostel",
+    "ru.rutube.app",
+    "ru.sbcs.store",
+    "ru.sberbankmobile",
+    "ru.vk.store",
+    "ru.vtb24.mobilebanking.android",
+    "ru.yandex.music",
+    "ru.yandex.taxi",
+    "ru.yandex.yandexmaps",
+    "ru.zen.android"
+  ],
+  "ruCompatibilityPackages": [
+    "ru.mts.money",
+    "ru.yandex.searchplugin"
+  ],
+  "ruVpnAwareDomains": [
+    "2gis.com",
+    "2gis.ru",
+    "alfabank.ru",
+    "avito.ru",
+    "dzen.ru",
+    "gosuslugi.ru",
+    "kinopoisk.ru",
+    "mail.ru",
+    "max.ru",
+    "megafon.ru",
+    "megamarket.ru",
+    "mironline.ru",
+    "mts.ru",
+    "nspk.ru",
+    "ok.ru",
+    "okcdn.ru",
+    "oneme.ru",
+    "ozon.ru",
+    "rutube.ru",
+    "rustore.ru",
+    "samokat.ru",
+    "sber.ru",
+    "sberbank.com",
+    "sberbank.ru",
+    "tbank.ru",
+    "tinkoff.ru",
+    "vk.com",
+    "vk.me",
+    "vk.ru",
+    "vtb.ru",
+    "wb.ru",
+    "wildberries.ru",
+    "yandex.com",
+    "yandex.net",
+    "yandex.ru"
+  ],
+  "ruCompatibilityDomains": [],
+  "proxyServices": [
+    {
+      "id": "youtube",
+      "name": "YouTube",
+      "packages": [
+        "com.google.android.youtube",
+        "com.google.android.apps.youtube.music"
+      ],
+      "domains": [
+        "googlevideo.com",
+        "youtu.be",
+        "youtube-nocookie.com",
+        "youtube.com",
+        "youtubei.googleapis.com",
+        "ytimg.com"
+      ]
+    },
+    {
+      "id": "telegram",
+      "name": "Telegram",
+      "packages": [
+        "org.telegram.messenger",
+        "org.telegram.messenger.web"
+      ],
+      "domains": [
+        "t.me",
+        "telegra.ph",
+        "telegram.me",
+        "telegram.org"
+      ]
+    },
+    {
+      "id": "whatsapp",
+      "name": "WhatsApp",
+      "packages": [
+        "com.whatsapp",
+        "com.whatsapp.w4b"
+      ],
+      "domains": [
+        "wa.me",
+        "whatsapp.com",
+        "whatsapp.net"
+      ]
+    },
+    {
+      "id": "instagram",
+      "name": "Instagram",
+      "packages": [
+        "com.instagram.android",
+        "com.instagram.lite"
+      ],
+      "domains": [
+        "instagram.com",
+        "cdninstagram.com"
+      ]
+    },
+    {
+      "id": "facebook",
+      "name": "Facebook / Messenger",
+      "packages": [
+        "com.facebook.katana",
+        "com.facebook.lite",
+        "com.facebook.orca"
+      ],
+      "domains": [
+        "facebook.com",
+        "facebook.net",
+        "fb.com",
+        "fbcdn.net",
+        "fbsbx.com",
+        "messenger.com"
+      ]
+    },
+    {
+      "id": "threads",
+      "name": "Threads",
+      "packages": [
+        "com.instagram.barcelona"
+      ],
+      "domains": [
+        "threads.net"
+      ]
+    },
+    {
+      "id": "discord",
+      "name": "Discord",
+      "packages": [
+        "com.discord"
+      ],
+      "domains": [
+        "discord.com",
+        "discord.gg",
+        "discord.media",
+        "discordapp.com",
+        "discordapp.net",
+        "discordcdn.com"
+      ]
+    },
+    {
+      "id": "x",
+      "name": "X / Twitter",
+      "packages": [
+        "com.twitter.android"
+      ],
+      "domains": [
+        "t.co",
+        "twimg.com",
+        "twitter.com",
+        "x.com"
+      ]
+    },
+    {
+      "id": "chatgpt",
+      "name": "ChatGPT / OpenAI",
+      "packages": [
+        "com.openai.chatgpt"
+      ],
+      "domains": [
+        "chatgpt.com",
+        "oaiusercontent.com",
+        "oaistatic.com",
+        "openai.com"
+      ]
+    },
+    {
+      "id": "signal",
+      "name": "Signal",
+      "packages": [
+        "org.thoughtcrime.securesms"
+      ],
+      "domains": [
+        "signal.art",
+        "signal.group",
+        "signal.org"
+      ]
+    },
+    {
+      "id": "viber",
+      "name": "Viber",
+      "packages": [
+        "com.viber.voip"
+      ],
+      "domains": [
+        "viber.com",
+        "viber.me"
+      ]
+    },
+    {
+      "id": "linkedin",
+      "name": "LinkedIn",
+      "packages": [
+        "com.linkedin.android"
+      ],
+      "domains": [
+        "licdn.com",
+        "linkedin.com",
+        "lnkd.in"
+      ]
+    },
+    {
+      "id": "snapchat",
+      "name": "Snapchat",
+      "packages": [
+        "com.snapchat.android"
+      ],
+      "domains": [
+        "sc-cdn.net",
+        "snap.com",
+        "snapchat.com"
+      ]
+    },
+    {
+      "id": "roblox",
+      "name": "Roblox",
+      "packages": [
+        "com.roblox.client"
+      ],
+      "domains": [
+        "rbxcdn.com",
+        "roblox.com"
+      ]
+    },
+    {
+      "id": "tor",
+      "name": "Tor Browser",
+      "packages": [
+        "org.torproject.torbrowser",
+        "org.torproject.torbrowser_alpha"
+      ],
+      "domains": [
+        "torproject.org"
+      ]
+    }
+  ]
+}

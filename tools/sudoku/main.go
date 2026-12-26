@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 
 	"github.com/SUDOKU-ASCII/sudoku/internal/app"
@@ -20,8 +21,9 @@ func run() error {
 		return err
 	}
 	var profile struct {
-		Share string `json:"share"`
-		Port  int    `json:"port"`
+		Share          string `json:"share"`
+		Port           int    `json:"port"`
+		ServerOverride string `json:"serverOverride,omitempty"`
 	}
 	if err = json.Unmarshal(data, &profile); err != nil || profile.Port < 1024 || profile.Port > 65535 {
 		return errors.New("invalid launcher config")
@@ -29,6 +31,14 @@ func run() error {
 	cfg, err := config.BuildConfigFromShortLink(profile.Share)
 	if err != nil {
 		return err
+	}
+	if profile.ServerOverride != "" {
+		if cfg.HTTPMask.TLS && cfg.HTTPMask.Host == "" {
+			if origHost, _, splitErr := net.SplitHostPort(cfg.ServerAddress); splitErr == nil && origHost != "" {
+				cfg.HTTPMask.Host = origHost
+			}
+		}
+		cfg.ServerAddress = profile.ServerOverride
 	}
 	cfg.LocalPort = profile.Port
 	cfg.RuleURLs = nil

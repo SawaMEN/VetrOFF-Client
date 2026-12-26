@@ -127,6 +127,100 @@ fun main() {
     check(runCatching { DomainPolicy.parse("DIRECT https://example.org") }.isFailure)
     check(runCatching { DomainPolicy.parse("DIRECT *") }.isFailure)
     check(runCatching { DomainPolicy.parse(List(257) { "DIRECT example.org" }.joinToString("\n")) }.isFailure)
+    check(VetroffTraffic.totals("""{"tcp4":{"tx":10,"rx":20},"tcp6":{"tx":1,"rx":2},"udp4":{"tx":3,"rx":4},""" +
+        """"udp6":{"tx":0,"rx":0},"dns53":{"tx":100,"rx":100},"udp443":{"tx":5,"rx":5}}""") == (26L to 14L))
+    check(VetroffTraffic.totals("{}") == null)
+    check(VetroffTraffic.totals("") == null)
+    check(VetroffTraffic.totals("not json") == null)
+    check(VetroffTraffic.totals("""{"tcp4":{"tx":-1,"rx":2}}""") == null)
+    check(VetroffTraffic.totals("""{"tcp4":{"tx":9223372036854775807,"rx":0},"tcp6":{"tx":1,"rx":0}}""") == null)
+    check(ReleaseVersion.parse("v0.7.32") == listOf(0, 7, 32))
+    check(ReleaseVersion.parse("0.7") == listOf(0, 7))
+    check(ReleaseVersion.parse("0.7.32-beta") == null)
+    check(ReleaseVersion.parse("") == null)
+    check(ReleaseVersion.compare(listOf(0, 7, 32), listOf(0, 7, 31)) > 0)
+    check(ReleaseVersion.compare(listOf(0, 8), listOf(0, 7, 99)) > 0)
+    check(ReleaseVersion.compare(listOf(1, 0), listOf(1, 0, 0)) == 0)
+    val release = ReleaseVersion.latest("""{"tag_name":"v0.7.33","html_url":"https://github.com/SawaMEN/VetrOFF-Client/releases/tag/v0.7.33"}""")
+    check(release == ClientRelease("0.7.33", "https://github.com/SawaMEN/VetrOFF-Client/releases/tag/v0.7.33"))
+    check(ReleaseVersion.newer("0.7.32", release) == release)
+    check(ReleaseVersion.newer("0.7.33", release) == null)
+    check(ReleaseVersion.newer("0.8.0", release) == null)
+    check(ReleaseVersion.latest("""{"tag_name":"v0.7.33","html_url":"https://github.com/x","prerelease":true}""") == null)
+    check(ReleaseVersion.latest("""{"tag_name":"v0.7.33","html_url":"http://example.com/x"}""") == null)
+    check(ReleaseVersion.latest("""{"tag_name":"nightly","html_url":"https://github.com/x"}""") == null)
+    check(ReleaseVersion.latest("{") == null)
+    val releaseListJson = """[
+        {"tag_name":"v0.8.0-rc1","html_url":"https://github.com/SawaMEN/VetrOFF-Client/releases/tag/v0.8.0-rc1","prerelease":true},
+        {"tag_name":"v0.7.33","html_url":"https://github.com/SawaMEN/VetrOFF-Client/releases/tag/v0.7.33","prerelease":false}
+    ]"""
+    check(ReleaseVersion.latestFromList(releaseListJson, ReleaseChannel.STABLE)?.version == "0.7.33")
+    check(ReleaseVersion.latestFromList(releaseListJson, ReleaseChannel.PRERELEASE)?.version == "0.8.0-rc1")
+    check(ReleaseVersion.newer("0.8.0-rc1", ClientRelease("0.8.0", "https://github.com/x")) != null)
+
+    // ChainConfig tests
+    val sudokuPayload = java.util.Base64.getUrlEncoder().withoutPadding()
+        .encodeToString("""{"h":"exit.example.com","p":8443,"k":"secret","e":"chacha20-poly1305"}""".toByteArray())
+    val sudokuExit = Profile("s1", "Sudoku Exit", Protocol.SUDOKU, "sudoku://$sudokuPayload")
+    val hy2Entry = Profile("h1", "DE Frankfurt", Protocol.HYSTERIA, "hysteria2://pass@entry.example.com:443?sni=entry.example.com",
+        hysteriaUpMbps = 50, hysteriaDownMbps = 200)
+    val mieruExit = Profile("m1", "Mieru Exit", Protocol.MIERU,
+        """{"profiles":[{"profileName":"p1","user":{"name":"u","password":"p"},"servers":[{"ipAddress":"198.51.100.10","portBindings":[{"port":9000,"protocol":"TCP"}]}]}],"activeProfile":"p1"}""")
+    val vetroffNode = Profile("v1", "Vetroff", Protocol.VETROFF, "vetroff://abc@example.com:443")
+    check(ChainConfig.canChain(hy2Entry, sudokuExit))
+    check(ChainConfig.canChain(hy2Entry, mieruExit))
+    check(!ChainConfig.canChain(vetroffNode, sudokuExit))
+    check(!ChainConfig.canChain(hy2Entry, hy2Entry))
+    check(!ChainConfig.canChain(hy2Entry, vetroffNode))
+    check(ChainConfig.extractExitTarget(sudokuExit) == ChainConfig.ExitTarget("exit.example.com", 8443))
+    check(ChainConfig.extractExitTarget(mieruExit) == ChainConfig.ExitTarget("198.51.100.10", 9000))
+    val sudokuChainJson = org.json.JSONObject(ChainConfig.createExitProxyConfig(sudokuExit, 20001, "pw", 20002))
+    check(sudokuChainJson.getString("serverOverride") == "127.0.0.1:20002")
+    val mieruChainJson = org.json.JSONObject(ChainConfig.createExitProxyConfig(mieruExit, 20001, "pw", 20002))
+    check(mieruChainJson.getJSONArray("profiles").getJSONObject(0).getJSONArray("servers").getJSONObject(0).getString("ipAddress") == "127.0.0.1")
+    val hy2Cfg = org.json.JSONObject(ProxyConfig.create(hy2Entry, 12345, "pw"))
+    check(hy2Cfg.getJSONObject("bandwidth").getString("up") == "50 mbps")
+    check(hy2Cfg.getJSONObject("bandwidth").getString("down") == "200 mbps")
+
+    // LanProxyConfig tests
+    val lan = LanProxyConfig(enabled = true, port = 10808, username = "vetroff", password = "secret").validated()
+    check(lan.socksUrl("192.168.43.1") == "socks5://vetroff:secret@192.168.43.1:10808")
+    check(lan.httpUrl("192.168.43.1") == "http://vetroff:secret@192.168.43.1:10808")
+    check(LanProxyConfig.isPrivateIpv4("192.168.43.1"))
+    check(LanProxyConfig.isPrivateIpv4("10.0.0.5"))
+    check(!LanProxyConfig.isPrivateIpv4("8.8.8.8"))
+    check(LanProxyConfig.isLocalOnly("127.0.0.1"))
+    check(runCatching { LanProxyConfig(port = 80).validated() }.isFailure)
+
+    // TrafficFilterState tests
+    val filters = TrafficFilterState(blockAds = true, blockTelemetry = true, blockMalware = true, customRules = "ads.example.com")
+    check(filters.anyActive && filters.ruleCount() > 50 && filters.ruleCount() <= DomainPolicy.LIMIT)
+    check(DnsFilterPolicy.create(filters.effectiveRules()).decide("sub.doubleclick.net", false) == DomainAction.BLOCK)
+
+    // ServerRegionDetector tests
+    check(ServerRegionDetector.detect("🇩🇪 Frankfurt 1")?.code == "DE")
+    check(ServerRegionDetector.detect("Netherlands - AMS")?.code == "NL")
+    check(ServerRegionDetector.detect("[US] New York")?.code == "US")
+    check(ServerRegionDetector.detect("Local Server") == null)
+
+    // ProfileForm tests
+    val hy2Parsed = checkNotNull(ProfileForm.parseHysteria("hysteria2://myauth@hy.example.com:8443?sni=sni.example.com&obfs=salamander&obfs-password=op&insecure=1#MyHy2"))
+    check(hy2Parsed.host == "hy.example.com" && hy2Parsed.port == 8443 && hy2Parsed.auth == "myauth" && hy2Parsed.sni == "sni.example.com" && hy2Parsed.insecure)
+    val hy2Built = ProfileForm.buildHysteria(hy2Parsed, "MyHy2")
+    check(Protocol.HYSTERIA.accepts(hy2Built))
+    val naiveParsed = checkNotNull(ProfileForm.parseNaive("naive+https://u:p@naive.example.com:443#N"))
+    check(naiveParsed.scheme == "naive+https" && naiveParsed.username == "u" && naiveParsed.password == "p")
+    check(Protocol.NAIVE.accepts(ProfileForm.buildNaive(naiveParsed, "N")))
+    check(ProfileForm.endpointSummary(sudokuExit)?.startsWith("exit.example.com:8443") == true)
+
+    // SettingsTransfer tests
+    val settingsSnap = AppSettingsSnapshot(theme = 3, accent = "BLUE", language = "EN", mtu = 1420,
+        blockAds = true, lanEnabled = true, lanPassword = "topsecret", releaseChannel = ReleaseChannel.PRERELEASE)
+    val anonDecoded = SettingsTransfer.decode(String(SettingsTransfer.encode(settingsSnap, includeSecrets = false)))
+    check(anonDecoded.theme == 3 && anonDecoded.accent == "BLUE" && anonDecoded.lanPassword.isEmpty())
+    val fullDecoded = SettingsTransfer.decode(String(SettingsTransfer.encode(settingsSnap, includeSecrets = true)))
+    check(fullDecoded.lanPassword == "topsecret" && fullDecoded.releaseChannel == ReleaseChannel.PRERELEASE)
+
     dnsRegression()
     udpDnsRegression()
     println("Core regression checks passed")

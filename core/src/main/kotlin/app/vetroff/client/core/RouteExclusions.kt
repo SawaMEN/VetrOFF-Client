@@ -4,6 +4,7 @@ import java.net.Inet6Address
 import java.net.InetAddress
 
 /** Numeric CIDR only; never resolve host names. */
+@ConsistentCopyVisibility
 data class IpRange private constructor(val address: InetAddress, val length: Int) {
     val ipv6 get() = address is Inet6Address
 

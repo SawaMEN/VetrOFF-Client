@@ -16,7 +16,12 @@ if [[ ! -x "$cache/kotlin-$version/kotlinc/bin/kotlinc" ]]; then
     trap 'rm -rf "$work"' EXIT
     curl -fsSL --retry 5 --retry-max-time 180 -o "$work/compiler.zip" \
         "https://github.com/JetBrains/kotlin/releases/download/v$version/kotlin-compiler-$version.zip"
-    echo "$sha256  $work/compiler.zip" | sha256sum --check --status
+    if command -v shasum >/dev/null 2>&1; then
+        actual="$(shasum -a 256 "$work/compiler.zip" | awk '{print $1}')"
+    else
+        actual="$(sha256sum "$work/compiler.zip" | awk '{print $1}')"
+    fi
+    test "$actual" = "$sha256"
     unzip -q "$work/compiler.zip" -d "$work"
     mkdir -p "$cache/kotlin-$version"
     mv "$work/kotlinc" "$cache/kotlin-$version/"

@@ -39,17 +39,24 @@ import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import android.text.format.DateFormat
+import app.vetroff.client.core.AppSettingsSnapshot
+import app.vetroff.client.core.ChainConfig
 import app.vetroff.client.core.ConnectionCheckHistory
 import app.vetroff.client.core.ConnectionCheckHistory.Outcome
 import app.vetroff.client.core.ConnectionCheckHistory.Scope
 import app.vetroff.client.core.ConnectionStatus
+import app.vetroff.client.core.LanProxyConfig
 import app.vetroff.client.core.Profile
 import app.vetroff.client.core.ProfileBackup
+import app.vetroff.client.core.ProfileForm
 import app.vetroff.client.core.ProfileTransfer
 import app.vetroff.client.core.Profiles
 import app.vetroff.client.core.Protocol
+import app.vetroff.client.core.ReleaseChannel
 import app.vetroff.client.core.ServerOrder
 import app.vetroff.client.core.ServerProbeResult
+import app.vetroff.client.core.ServerRegionDetector
+import app.vetroff.client.core.SettingsTransfer
 import app.vetroff.client.core.Subscription
 import app.vetroff.client.core.SubscriptionImport
 import app.vetroff.client.core.SubscriptionInterval
@@ -60,20 +67,27 @@ import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
-    private enum class Page(val title: String, val icon: Int) {
-        HOME("Главная", R.drawable.native_power),
-        PRIVACY("Приватность", R.drawable.native_shield),
-        SETTINGS("Настройки", R.drawable.native_settings),
-        PROFILES("Профили", R.drawable.settings_view_list),
-        PROFILE_DETAILS("Сведения о профиле", R.drawable.native_info),
-        SERVERS("Серверы", R.drawable.native_flash),
-        APPS("Приложения", R.drawable.settings_layers),
-        LOGS("Журнал подключения", R.drawable.settings_description),
-        ABOUT("О приложении", R.drawable.settings_info),
-        DIAGNOSTICS("Диагностика", R.drawable.home_health),
-        GENERAL("Общие настройки", R.drawable.native_settings),
-        TUNNEL("Туннель", R.drawable.settings_layers),
-        DNS("DNS", R.drawable.settings_dns),
+    private enum class Page(val titleRu: String, val titleEn: String, val icon: Int) {
+        HOME("Главная", "Home", R.drawable.native_power),
+        PRIVACY("Приватность", "Privacy", R.drawable.native_shield),
+        SETTINGS("Настройки", "Settings", R.drawable.native_settings),
+        PROFILES("Профили", "Profiles", R.drawable.settings_view_list),
+        PROFILE_DETAILS("Сведения о профиле", "Profile Details", R.drawable.native_info),
+        SERVERS("Серверы", "Servers", R.drawable.native_flash),
+        APPS("Приложения", "Apps", R.drawable.settings_layers),
+        REGIONAL_APPS("Региональные приложения", "Regional Apps", R.drawable.privacy_apps),
+        TRAFFIC_FILTERS("Фильтры трафика и DNS", "Traffic & DNS Filters", R.drawable.privacy_shield_filled),
+        INBOUND("Входящие и раздача Wi-Fi", "Inbound & Wi-Fi Sharing", R.drawable.settings_input),
+        WIFI_GUIDE("Подключение к Wi-Fi", "Wi-Fi Sharing Guide", R.drawable.native_wifi_signal),
+        CHAIN("Цепочка прокси", "Proxy Chain", R.drawable.settings_webhook),
+        LOGS("Журнал подключения", "Logs", R.drawable.settings_description),
+        ABOUT("О приложении", "About", R.drawable.settings_info),
+        DIAGNOSTICS("Диагностика", "Diagnostics", R.drawable.home_health),
+        GENERAL("Общие настройки", "General Settings", R.drawable.native_settings),
+        TUNNEL("Туннель", "Tunnel", R.drawable.settings_layers),
+        DNS("DNS", "DNS", R.drawable.settings_dns);
+
+        fun label(context: Context): String = AppLocale.tr(context, titleRu, titleEn)
     }
 
     private lateinit var profiles: ProfileStore
@@ -87,6 +101,7 @@ class MainActivity : Activity() {
     private var hideSystemApps = false
     private var logSearch = ""
     private var logLevel: TunnelLog.Level? = null
+    private var logSource: TunnelLog.Source? = null
     private var logParent = Page.HOME
     private var diagnosticsParent = Page.HOME
     private var profilesParent = Page.HOME
@@ -94,6 +109,9 @@ class MainActivity : Activity() {
     private var quickSettingsDestination: Page? = null
     private var detailsProfileId: String? = null
     private var detailsParent = Page.PROFILES
+    private var wifiGuidePlatform = 0
+    private var detectedLanIp: String? = null
+    private var pendingSettingsExportSecrets = false
     private var refreshProfileDetails: (() -> Unit)? = null
     private var refreshDiagnostics: (() -> Unit)? = null
     private val internetWorker = Executors.newSingleThreadExecutor()
@@ -104,12 +122,16 @@ class MainActivity : Activity() {
     private var logRows: LinearLayout? = null
     private var renderedLog: List<TunnelLog.Entry>? = null
     private var serverSearch = ""
+    private var updateResult: AppUpdates.Result? = null
+    private var checkingUpdate = false
+    private var pendingLogExport: String? = null
     private var pendingServerSwitch: String? = null
     private val probeDelegate = lazy {
         ServerProbeController(this) {
             serversContent?.refresh()
             refreshDiagnostics?.invoke()
             refreshProfileDetails?.invoke()
+            if (page == Page.HOME) render()
         }
     }
     private val serverProbes by probeDelegate
@@ -120,7 +142,12 @@ class MainActivity : Activity() {
         override fun run() {
             if (!screenStarted) return
             if (launching || TunnelClient.status.isActive || pendingServerSwitch != null) syncTunnel()
-            trafficPanel?.bind(TunnelClient.traffic.takeIf { TunnelClient.status == ConnectionStatus.READY })
+            val ready = TunnelClient.status == ConnectionStatus.READY
+            trafficPanel?.bind(
+                TunnelClient.traffic.takeIf { ready },
+                if (ready) TunnelClient.connectedSinceElapsed else 0L,
+                if (ready) TunnelClient.chainSummary ?: profiles.read().entries.firstOrNull { it.id == TunnelClient.activeProfileId }?.protocol?.label else null,
+            )
             if (frozenLog == null) refreshLog()
             refreshDiagnostics?.invoke()
             scheduleDisplayUpdate()
@@ -177,11 +204,7 @@ class MainActivity : Activity() {
             else -> R.style.LightAppTheme
         })
         super.onCreate(savedInstanceState)
-        palette = when {
-            theme == 3 -> Palette.BLACK
-            dark -> Palette.DARK
-            else -> Palette.LIGHT
-        }
+        palette = Palette.resolve(theme, dark, selectedAccent())
         if (!dark && Build.VERSION.SDK_INT < 35) {
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
@@ -192,6 +215,7 @@ class MainActivity : Activity() {
         page = Page.entries.firstOrNull { it.name == savedInstanceState?.getString("page") } ?: Page.HOME
         pendingProfile = savedInstanceState?.getString("pendingProfile")
         pendingConfigExport = savedInstanceState?.getString("pendingConfigExport")
+        pendingLogExport = savedInstanceState?.getString("pendingLogExport")
         exportingSubscription = savedInstanceState?.getBoolean("exportingSubscription") ?: false
         pendingServerSwitch = savedInstanceState?.getString("pendingServerSwitch")
         serverSearch = savedInstanceState?.getString("serverSearch").orEmpty()
@@ -288,6 +312,7 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("pendingProfile", pendingProfile)
         outState.putString("pendingConfigExport", pendingConfigExport)
+        outState.putString("pendingLogExport", pendingLogExport)
         outState.putBoolean("exportingSubscription", exportingSubscription)
         outState.putString("pendingServerSwitch", pendingServerSwitch)
         outState.putString("serverSearch", serverSearch)
@@ -316,9 +341,10 @@ class MainActivity : Activity() {
         }
         when (page) {
             Page.HOME -> super.onBackPressed()
-            Page.APPS -> open(Page.PRIVACY)
+            Page.APPS, Page.REGIONAL_APPS, Page.TRAFFIC_FILTERS -> open(Page.PRIVACY)
+            Page.WIFI_GUIDE -> open(Page.INBOUND)
             Page.LOGS -> open(logParent)
-            Page.ABOUT, Page.GENERAL, Page.TUNNEL, Page.DNS -> open(Page.SETTINGS)
+            Page.ABOUT, Page.GENERAL, Page.TUNNEL, Page.DNS, Page.INBOUND, Page.CHAIN -> open(Page.SETTINGS)
             Page.PROFILES -> open(profilesParent)
             Page.PROFILE_DETAILS -> open(detailsParent)
             Page.DIAGNOSTICS -> open(diagnosticsParent)
@@ -360,17 +386,20 @@ class MainActivity : Activity() {
             header.addView(ImageView(this).apply { setImageResource(R.drawable.vetroff_app_logo) },
                 fixed(28, 28).apply { marginEnd = dp(8) })
         }
-        val heading = if (page == Page.HOME) "VetrOFF Client" else page.title
+        val heading = if (page == Page.HOME) "VetrOFF Client" else page.label(this)
         header.addView(label(heading, 20, palette.text, true).apply { gravity = Gravity.CENTER_VERTICAL },
             LinearLayout.LayoutParams(0, dp(54), 1f))
         if (page == Page.HOME) {
-            header.addView(iconAction(R.drawable.home_health, "Диагностика", ::openDiagnostics), fixed(48, 48))
+            header.addView(iconAction(R.drawable.home_health, tr("Диагностика", "Diagnostics"), ::openDiagnostics), fixed(48, 48))
         }
         if (page == Page.SERVERS) {
-            header.addView(iconAction(R.drawable.native_outbound_sort, "Сортировка", ::serverSortDialog), fixed(48, 48))
+            header.addView(iconAction(R.drawable.native_outbound_sort, tr("Сортировка", "Sort"), ::serverSortDialog), fixed(48, 48))
         }
         if (page == Page.HOME || page == Page.PROFILES) {
-            header.addView(iconAction(R.drawable.home_add, "Добавить профиль", ::addMenu, tonal = true).apply { isEnabled = editable }, fixed(48, 48))
+            header.addView(iconAction(R.drawable.home_add, tr("Добавить профиль", "Add profile"), ::addMenu, tonal = true).apply { isEnabled = editable }, fixed(48, 48))
+        }
+        if (page == Page.SETTINGS) {
+            header.addView(iconAction(R.drawable.settings_more, tr("Меню настроек", "Settings menu"), { settingsOverflowMenu(editable) }), fixed(48, 48))
         }
         if (page == Page.LOGS) logActions(header)
         root.addView(header)
@@ -388,8 +417,7 @@ class MainActivity : Activity() {
 
         if (page == Page.SERVERS) {
             val list = ServersContent(this, state, serverSearch, serverOrder(),
-                !busy && !loadingSubscription && !readingDocument, palette.surface, palette.accent,
-                palette.text, palette.muted, palette.outline, palette.error, serverProbes,
+                !busy && !loadingSubscription && !readingDocument, palette, serverProbes,
                 { serverSearch = it }, ::selectServer, ::openProfileDetails, ::chooseFastestServer)
             serversContent = list
             list.setPadding(dp(20), dp(12), dp(20), dp(12))
@@ -414,51 +442,265 @@ class MainActivity : Activity() {
                 ?: state.selected, status, busy)
             Page.TUNNEL, Page.DNS -> showTunnelSettings(content, editable)
             Page.GENERAL -> showGeneralSettings(content)
-            Page.PRIVACY -> {
-                section(content, "Защита соединения")
-                val protection = when {
-                    TunnelClient.lockdown -> "Блокировка без VPN включена"
-                    TunnelClient.alwaysOn -> "Постоянный VPN · без блокировки"
-                    else -> "Проверить и настроить в Android"
-                }
-                content.addView(settingRow(R.drawable.native_shield, "Блокировка трафика без VPN", protection, true, ::vpnSystemSettings))
-                gap(content, 8)
-                content.addView(label("Android управляет блокировкой. Без неё трафик может идти напрямую при разрыве туннеля.", 13, palette.muted))
-                gap(content, 16)
-                section(content, "Маршрутизация")
-                val routing = profiles.appRouting()
-                content.addView(settingRow(R.drawable.settings_layers, "Приложения",
-                    if (routing.mode == AppRoutingMode.ALL) routing.mode.title else "${routing.mode.title} · ${routing.selection.size}",
-                    true) { open(Page.APPS) })
-                gap(content, 8)
-                val routeCount = TunnelSettingsStore(this).excludedRoutes().size
-                content.addView(settingRow(R.drawable.settings_layers, "IP-исключения",
-                    if (Build.VERSION.SDK_INT < 33) "Требуется Android 13+" else
-                        if (routeCount == 0) "Выключены" else "$routeCount подсетей вне VPN",
-                    editable && Build.VERSION.SDK_INT >= 33, ::routeExclusionsDialog))
-                gap(content, 8)
-                val dnsRules = TunnelSettingsStore(this).dnsFilterRules()
-                content.addView(settingRow(R.drawable.settings_dns, "Фильтр UDP DNS (эксперимент)",
-                    if (dnsRules.isBlank()) "Выключен" else "${dnsRules.lines().size} доменных правил · 3 протокола",
-                    editable, ::dnsFilterDialog))
-                gap(content, 8)
-                content.addView(settingRow(R.drawable.native_file, "Перенос правил приложений",
-                    "Через VPN: ${routing.included.size} · Вне VPN: ${routing.excluded.size}",
-                    !readingDocument) { routingBackupMenu(editable) })
+            Page.REGIONAL_APPS -> RegionalAppsContent.render(
+                this, content, palette, profiles.appRouting(), editable,
+                onApplyRouting = { updated, msg ->
+                    profiles.setAppRouting(updated)
+                    routingDraft = null
+                    toast(msg)
+                    render()
+                },
+                onOpenAppList = { open(Page.APPS) },
+            )
+            Page.TRAFFIC_FILTERS -> {
+                val store = TunnelSettingsStore(this)
+                TrafficFiltersContent.render(
+                    this, content, palette, store.trafficFilters(), editable,
+                    onSave = { next ->
+                        store.saveTrafficFilters(next)
+                        render()
+                    },
+                    onEditCustom = ::dnsFilterDialog,
+                )
             }
-            Page.SETTINGS -> {
-                val sections = listOf(Page.PROFILES, Page.GENERAL, Page.TUNNEL, Page.DNS, Page.LOGS, Page.ABOUT)
-                for (destination in sections) {
-                    content.addView(settingRow(destination.icon, destination.title, "", true) {
-                        if (destination == Page.LOGS) showLog() else open(destination)
-                    })
-                    gap(content, 8)
-                }
-                content.addView(settingRow(R.drawable.native_file, "Резервная копия", "Профили и подписки", editable, ::backupMenu))
+            Page.INBOUND -> showInbound(content, state.selected, editable)
+            Page.WIFI_GUIDE -> {
+                val lan = TunnelSettingsStore(this).lanProxy()
+                if (detectedLanIp == null) detectedLanIp = LanNetworkInfo.detectHostIp()
+                WifiGuideContent.render(
+                    this, content, palette, wifiGuidePlatform, lan, detectedLanIp,
+                    onSelectPlatform = { wifiGuidePlatform = it; render() },
+                    onRefreshIp = { detectedLanIp = LanNetworkInfo.detectHostIp(); render() },
+                    onOpenUrl = ::openProjectLink,
+                )
             }
+            Page.CHAIN -> showChain(content, state, editable)
+            Page.PRIVACY -> showPrivacy(content, editable)
+            Page.SETTINGS -> showSettingsOverview(content, state, editable)
         }
         if (page in listOf(Page.HOME, Page.PRIVACY, Page.SETTINGS)) root.addView(navigation())
         scheduleDisplayUpdate()
+    }
+
+    private fun showPrivacy(content: LinearLayout, editable: Boolean) {
+        section(content, tr("Защита соединения", "Connection protection"))
+        val protection = when {
+            TunnelClient.lockdown -> tr("Блокировка без VPN включена", "Block connections without VPN enabled")
+            TunnelClient.alwaysOn -> tr("Постоянный VPN · без блокировки", "Always-on VPN · without lockdown")
+            else -> tr("Проверить и настроить в Android", "Configure in Android VPN settings")
+        }
+        content.addView(settingRow(R.drawable.privacy_shield_filled, tr("Блокировка трафика без VPN", "Block traffic without VPN"), protection, true, ::vpnSystemSettings))
+        gap(content, 8)
+        content.addView(label(tr("Android управляет блокировкой. Без неё трафик может идти напрямую при разрыве туннеля.",
+            "Android enforces lockdown. Without it, traffic may bypass VPN during drops."), 13, palette.muted))
+        gap(content, 16)
+        section(content, tr("Маршрутизация и фильтрация", "Routing & Filtering"))
+        val routing = profiles.appRouting()
+        content.addView(settingRow(R.drawable.settings_layers, tr("Приложения", "Per-app routing"),
+            if (routing.mode == AppRoutingMode.ALL) routing.mode.title else "${routing.mode.title} · ${routing.selection.size}",
+            true) { open(Page.APPS) })
+        gap(content, 8)
+        content.addView(settingRow(R.drawable.privacy_apps, tr("Региональные приложения", "Regional app presets"),
+            tr("Быстрый обход банков/локальных сервисов · все 5 ядер", "One-tap bypass & service presets · all 5 cores"),
+            true) { open(Page.REGIONAL_APPS) })
+        gap(content, 8)
+        val routeCount = TunnelSettingsStore(this).excludedRoutes().size
+        content.addView(settingRow(R.drawable.privacy_route, tr("IP-исключения", "IP route exclusions"),
+            if (Build.VERSION.SDK_INT < 33) tr("Требуется Android 13+", "Requires Android 13+") else
+                if (routeCount == 0) tr("Выключены", "Off") else tr("$routeCount подсетей вне VPN", "$routeCount CIDR bypassed"),
+            editable && Build.VERSION.SDK_INT >= 33, ::routeExclusionsDialog))
+        gap(content, 8)
+        val filters = TunnelSettingsStore(this).trafficFilters()
+        val filterCount = filters.ruleCount()
+        content.addView(settingRow(R.drawable.settings_dns, tr("Фильтры трафика и DNS", "Traffic & DNS filters"),
+            if (filterCount == 0) tr("Выключены", "Off") else tr("$filterCount правил · реклама, трекеры, домены", "$filterCount rules · ads, trackers, domains"),
+            true) { open(Page.TRAFFIC_FILTERS) })
+        gap(content, 8)
+        content.addView(settingRow(R.drawable.native_file, tr("Перенос правил приложений", "App routing backup"),
+            tr("Через VPN: ${routing.included.size} · Вне VPN: ${routing.excluded.size}",
+                "VPN: ${routing.included.size} · Bypass: ${routing.excluded.size}"),
+            !readingDocument) { routingBackupMenu(editable) })
+    }
+
+    private fun showSettingsOverview(content: LinearLayout, state: Profiles, editable: Boolean) {
+        val store = TunnelSettingsStore(this)
+        val lan = store.lanProxy()
+        val chain = store.chain()
+        val sections = listOf(
+            Triple(Page.PROFILES, "${state.entries.size} · ${state.subscriptions.size} " + tr("подписок", "subs"), true),
+            Triple(Page.GENERAL, "${themeLabels[selectedTheme()]} · ${selectedAccent().let { if (AppLocale.isRussian(this)) it.labelRu else it.labelEn }}", true),
+            Triple(Page.CHAIN, if (chain.enabled) tr("Включена", "Enabled") else tr("Одиночный сервер", "Single hop"), state.entries.size >= 2),
+            Triple(Page.TUNNEL, "MTU ${store.read().mtu} · ${if (store.read().ipv6) "IPv4/IPv6" else "IPv4"}", true),
+            Triple(Page.DNS, store.read().dns4, true),
+            Triple(Page.INBOUND, if (lan.enabled) tr("Порт ${lan.port}", "Port ${lan.port}") else tr("Выключена", "Off"), true),
+            Triple(Page.LOGS, tr("События VPN и ядер", "VPN & core events"), true),
+            Triple(Page.ABOUT, packageManager.getPackageInfo(packageName, 0).versionName.orEmpty(), true),
+        )
+        for ((destination, summary, show) in sections) {
+            if (!show) continue
+            content.addView(settingRow(destination.icon, destination.label(this), summary, true) {
+                if (destination == Page.LOGS) showLog() else open(destination)
+            })
+            gap(content, 8)
+        }
+        content.addView(settingRow(R.drawable.native_file, tr("Резервная копия профилей", "Profiles backup"),
+            tr("Профили и подписки (JSON)", "Profiles & subscriptions (JSON)"), editable, ::backupMenu))
+    }
+
+    private fun showInbound(content: LinearLayout, selected: Profile?, editable: Boolean) {
+        val store = TunnelSettingsStore(this)
+        val lan = store.lanProxy()
+        if (detectedLanIp == null) detectedLanIp = LanNetworkInfo.detectHostIp()
+        InboundContent.render(
+            context = this,
+            content = content,
+            palette = palette,
+            config = lan,
+            hostIp = detectedLanIp,
+            activeProtocol = selected?.protocol,
+            lanRunning = TunnelClient.lanActive && TunnelClient.status == ConnectionStatus.READY,
+            editable = editable,
+            onToggleEnabled = { enabled ->
+                val updated = if (enabled && lan.password.isBlank()) {
+                    lan.copy(enabled = true, password = UUID.randomUUID().toString().substring(0, 12))
+                } else lan.copy(enabled = enabled)
+                store.saveLanProxy(updated)
+                render()
+            },
+            onEditPort = {
+                val f = form()
+                val portField = field(f, "1024–65535", lan.port.toString())
+                portField.inputType = InputType.TYPE_CLASS_NUMBER
+                formDialog(tr("Порт LAN-прокси", "LAN proxy port"), f, tr("Сохранить", "Save")) {
+                    val p = portField.text.toString().trim().toIntOrNull()
+                    if (p == null || p !in LanProxyConfig.PORT_RANGE) {
+                        portField.error = "1024–65535"
+                        false
+                    } else {
+                        store.saveLanProxy(lan.copy(port = p))
+                        render()
+                        true
+                    }
+                }.show()
+            },
+            onEditCredentials = {
+                val f = form()
+                val userField = field(f, tr("Логин (например vetroff)", "Username"), lan.username)
+                val passField = field(f, tr("Пароль (пусто — без пароля)", "Password (blank = none)"), lan.password)
+                f.addView(button(tr("Сгенерировать пароль", "Generate password"), true) {
+                    passField.setText(UUID.randomUUID().toString().replace("-", "").substring(0, 12))
+                })
+                formDialog(tr("Аутентификация LAN", "LAN authentication"), f, tr("Сохранить", "Save")) {
+                    val candidate = runCatching {
+                        lan.copy(
+                            username = userField.text.toString().trim().ifEmpty { LanProxyConfig.DEFAULT_USER },
+                            password = passField.text.toString(),
+                        ).validated()
+                    }
+                    if (candidate.isFailure) {
+                        userField.error = tr("Недопустимые символы в логине или пароле", "Invalid characters")
+                        false
+                    } else {
+                        store.saveLanProxy(candidate.getOrThrow())
+                        render()
+                        true
+                    }
+                }.show()
+            },
+            onRefreshIp = {
+                detectedLanIp = LanNetworkInfo.detectHostIp()
+                render()
+            },
+            onCopyLink = { http ->
+                val ip = detectedLanIp
+                if (LanProxyConfig.isLocalOnly(ip)) {
+                    toast(tr("Подключитесь к Wi-Fi или включите точку доступа.", "Connect to Wi-Fi or enable hotspot."))
+                } else {
+                    val url = if (http) lan.httpUrl(ip!!) else lan.socksUrl(ip!!)
+                    getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("LAN Proxy", url))
+                    toast(tr("Ссылка LAN-прокси скопирована.", "LAN proxy link copied."))
+                }
+            },
+            onShowQr = { http ->
+                val ip = detectedLanIp
+                if (LanProxyConfig.isLocalOnly(ip)) {
+                    toast(tr("Подключитесь к Wi-Fi или включите точку доступа.", "Connect to Wi-Fi or enable hotspot."))
+                } else {
+                    val url = if (http) lan.httpUrl(ip!!) else lan.socksUrl(ip!!)
+                    showConfigurationQr(tr("LAN-прокси", "LAN Proxy"), url)
+                }
+            },
+            onOpenWifiGuide = { open(Page.WIFI_GUIDE) },
+        )
+    }
+
+    private fun showChain(content: LinearLayout, state: Profiles, editable: Boolean) {
+        val store = TunnelSettingsStore(this)
+        val selection = store.chain()
+        val primary = state.selected
+        ChainContent.render(
+            context = this,
+            content = content,
+            palette = palette,
+            profiles = state,
+            selection = selection,
+            editable = editable,
+            onToggle = { enabled ->
+                store.saveChain(selection.copy(enabled = enabled))
+                render()
+            },
+            onPickExit = {
+                val candidates = state.entries.filter {
+                    !it.removedFromSubscription && primary != null && ChainConfig.canChain(primary, it)
+                }
+                if (candidates.isEmpty()) {
+                    toast(tr("Добавьте профиль Sudoku или Mieru (TCP) для выходного звена.", "Add a Sudoku or Mieru (TCP) profile as exit hop."))
+                    return@render
+                }
+                val labels = candidates.map { "${it.name} (${it.protocol.label})" }.toTypedArray()
+                val checked = candidates.indexOfFirst { it.id == selection.exitProfileId }
+                AlertDialog.Builder(this).setTitle(tr("Выходной сервер", "Exit server"))
+                    .setSingleChoiceItems(labels, checked) { dialog, idx ->
+                        store.saveChain(selection.copy(enabled = true, exitProfileId = candidates[idx].id))
+                        dialog.dismiss()
+                        render()
+                    }
+                    .setNegativeButton(tr("Отмена", "Cancel"), null).show()
+            },
+        )
+    }
+
+    private fun settingsOverflowMenu(editable: Boolean) {
+        val items = arrayOf(
+            tr("Экспорт настроек (без паролей)", "Export settings (anonymous)"),
+            tr("Экспорт настроек (полный)", "Export settings (full)"),
+            tr("Импорт настроек из файла", "Import settings from file"),
+            tr("Сбросить настройки по умолчанию", "Reset settings to defaults"),
+        )
+        AlertDialog.Builder(this).setTitle(tr("Настройки", "Settings")).setItems(items) { _, choice ->
+            when (choice) {
+                0 -> {
+                    pendingSettingsExportSecrets = false
+                    chooseBackupDocument(Intent.ACTION_CREATE_DOCUMENT, EXPORT_SETTINGS_DOCUMENT, "VetrOFF-settings.json")
+                }
+                1 -> confirm(tr("Экспорт с паролями?", "Include secrets?"),
+                    tr("Файл будет содержать пароль раздачи LAN.", "File will include LAN proxy password."),
+                    tr("Экспортировать", "Export")) {
+                    pendingSettingsExportSecrets = true
+                    chooseBackupDocument(Intent.ACTION_CREATE_DOCUMENT, EXPORT_SETTINGS_DOCUMENT, "VetrOFF-settings-full.json")
+                }
+                2 -> if (editable) chooseBackupDocument(Intent.ACTION_OPEN_DOCUMENT, IMPORT_SETTINGS_DOCUMENT)
+                else toast(tr("Остановите VPN перед импортом настроек.", "Disconnect VPN before importing settings."))
+                3 -> if (editable) confirm(tr("Сбросить настройки?", "Reset settings?"),
+                    tr("Профили и подписки сохранятся. Настройки туннеля, DNS, фильтров, LAN и оформления вернутся к стандартным.",
+                        "Profiles and subscriptions are kept. Tunnel, DNS, filters, LAN, and theme settings will be reset."),
+                    tr("Сбросить", "Reset")) {
+                    TunnelSettingsStore(this).reset()
+                    display.edit().clear().apply()
+                    recreate()
+                } else toast(tr("Остановите VPN перед сбросом настроек.", "Disconnect VPN before resetting settings."))
+            }
+        }.show()
     }
 
     private fun home(content: LinearLayout, selected: Profile?, status: ConnectionStatus, busy: Boolean, editable: Boolean) {
@@ -473,26 +715,49 @@ class MainActivity : Activity() {
         }
         content.addView(LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = shape(palette.surface, 22)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = surfaceDrawable(palette, 22)
+            elevation = dp(1).toFloat()
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            val region = selected?.let { ServerRegionDetector.detect(it.name) }
+            addView(FrameLayout(this@MainActivity).apply {
+                background = GradientDrawable().apply {
+                    setColor(palette.accent.withAlpha(0.14f))
+                    cornerRadius = dp(14).toFloat()
+                }
+                if (region != null) {
+                    addView(label(region.flag, 19, palette.accent).centered(), FrameLayout.LayoutParams(-1, -1))
+                } else {
+                    addView(icon(R.drawable.settings_view_list, palette.accent), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+                }
+            }, fixed(42, 42).apply { marginEnd = dp(12) })
             addView(column().apply {
-                addView(label(selected?.name ?: "Профили", 17, palette.text, true))
-                selected?.let { addView(label(it.protocol.label, 14, palette.muted)) }
+                addView(label(selected?.name ?: tr("Профили", "Profiles"), 16, palette.text, true))
+                selected?.let { p ->
+                    val meta = LinearLayout(this@MainActivity).apply {
+                        gravity = Gravity.CENTER_VERTICAL
+                        addView(uiPill(p.protocol.label, palette.accent.withAlpha(0.14f), palette.accent))
+                        ProfileForm.endpointSummary(p)?.let { ep ->
+                            addView(label(" · $ep", 12, palette.muted).apply { maxLines = 1 })
+                        }
+                    }
+                    gap(this, 4)
+                    addView(meta)
+                }
             }, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(icon(R.drawable.native_chevron, palette.muted), fixed(24, 24))
+            addView(icon(R.drawable.native_chevron, palette.muted), fixed(22, 22))
             setOnClickListener { open(Page.PROFILES) }
             isFocusable = true
         })
-        gap(content, 36)
+        gap(content, 28)
         val ready = status == ConnectionStatus.READY
         val starting = launching || status == ConnectionStatus.STARTING
         val canStop = pendingServerSwitch == null && (ready || starting)
         val actionName = when {
-            TunnelClient.alwaysOn && (ready || starting) -> "Настройки VPN"
-            starting -> "Отменить"
-            status == ConnectionStatus.STOPPING -> "Отключение…"
-            ready -> "Отключить"
-            else -> "Подключить"
+            TunnelClient.alwaysOn && (ready || starting) -> tr("Настройки VPN", "VPN Settings")
+            starting -> tr("Отменить", "Cancel")
+            status == ConnectionStatus.STOPPING -> tr("Отключение…", "Stopping…")
+            ready -> tr("Отключить", "Disconnect")
+            else -> tr("Подключить", "Connect")
         }
         val color = when {
             busy -> Color.rgb(242, 184, 75)
@@ -515,7 +780,8 @@ class MainActivity : Activity() {
             addView(icon(if (status == ConnectionStatus.FAILED) R.drawable.privacy_error else R.drawable.home_power, text), fixed(48, 48))
             gap(this, 12)
             addView(label(actionName, 16, text, true).centered())
-            setOnClickListener {
+            setOnClickListener { view ->
+                haptic(view)
                 if (canStop) requestStop()
                 else selected?.let { requestVpn(it.id) }
             }
@@ -523,56 +789,130 @@ class MainActivity : Activity() {
         val available = (resources.configuration.screenWidthDp - 88).coerceAtLeast(100)
         val powerSize = (176 * resources.configuration.fontScale.coerceIn(1f, 1.6f)).roundToInt().coerceAtMost(available)
         content.addView(power, fixed(powerSize, powerSize).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        gap(content, 16)
+        gap(content, 14)
         content.addView(label(statusText(status), 15,
             if (status == ConnectionStatus.FAILED) palette.error else palette.muted).centered())
+        TunnelClient.chainSummary?.takeIf { ready }?.let { chain ->
+            gap(content, 4)
+            content.addView(label(tr("Цепочка: ", "Chain: ") + chain, 13, palette.accent, true).centered())
+        }
+        if (ready && TunnelClient.lanActive) {
+            gap(content, 4)
+            content.addView(label(tr("Раздача LAN активна · порт ", "LAN sharing active · port ") +
+                TunnelSettingsStore(this).lanProxy().port, 12, palette.success).centered())
+        }
         gap(content, 8)
         val health = when (status) {
-            ConnectionStatus.READY -> "Проверка соединения"
-            ConnectionStatus.IDLE -> "VPN остановлен"
-            else -> "Диагностика"
+            ConnectionStatus.READY -> tr("Проверка соединения", "Check connection")
+            ConnectionStatus.IDLE -> tr("Диагностика", "Diagnostics")
+            else -> tr("Диагностика", "Diagnostics")
         }
         content.addView(button(health, true, ::openDiagnostics))
-        gap(content, 12)
+        gap(content, 10)
         if (selected != null) {
             val result = serverProbes.results[selected]
-            val delay = if (result is ServerProbeResult.Success) " · ${result.millis} мс" else ""
-            content.addView(settingRow(R.drawable.native_flash, "Серверы", selected.name + delay, true) { open(Page.SERVERS) })
+            val serverCard = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                background = surfaceDrawable(palette, 22)
+                elevation = dp(1).toFloat()
+                setPadding(dp(14), dp(12), dp(8), dp(12))
+                addView(uiIconBadge(R.drawable.native_flash, palette), fixed(42, 42).apply { marginEnd = dp(12) })
+                addView(column().apply {
+                    addView(label(tr("Серверы", "Servers"), 13, palette.muted))
+                    addView(label(selected.name, 15, palette.text, true).apply { maxLines = 1 })
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                when (result) {
+                    is ServerProbeResult.Success -> {
+                        val tone = when {
+                            result.millis < 150 -> palette.success
+                            result.millis < 400 -> palette.warning
+                            else -> palette.error
+                        }
+                        addView(uiPill("${result.millis} ms", tone.withAlpha(0.15f), tone),
+                            LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(4) })
+                    }
+                    ServerProbeResult.Running -> addView(label("…", 13, palette.accent, true))
+                    ServerProbeResult.Failed -> addView(uiPill(tr("Сбой", "Fail"), palette.error.withAlpha(0.15f), palette.error))
+                    null -> Unit
+                }
+                addView(iconAction(R.drawable.native_wifi_signal, tr("Проверить задержку", "Ping server"), {
+                    if (!serverProbes.isTesting) serverProbes.start(listOf(selected))
+                }), fixed(42, 42))
+                setOnClickListener { open(Page.SERVERS) }
+                isFocusable = true
+            }
+            content.addView(serverCard)
             gap(content, 12)
         }
         TrafficPanel(this, palette.accent, palette.surface, palette.text, palette.muted, palette.outline).also {
             trafficPanel = it
-            it.bind(TunnelClient.traffic.takeIf { ready })
+            it.bind(
+                TunnelClient.traffic.takeIf { ready },
+                if (ready) TunnelClient.connectedSinceElapsed else 0L,
+                if (ready) TunnelClient.chainSummary ?: selected?.protocol?.label else null,
+            )
             content.addView(it)
         }
-        gap(content, 16)
-        content.addView(settingRow(R.drawable.home_tune, "Быстрые настройки", "", true, ::quickSettings))
+        gap(content, 14)
+        content.addView(settingRow(R.drawable.home_tune, tr("Быстрые настройки", "Quick settings"), "", true, ::quickSettings))
     }
 
     private fun quickSettings() {
         val dialog = Dialog(this)
         val panel = form().apply {
             setPadding(dp(16), dp(16), dp(16), dp(20))
-            addView(label("Быстрые настройки", 20, palette.text, true))
+            addView(label(tr("Быстрые настройки", "Quick settings"), 20, palette.text, true))
             gap(this, 12)
         }
-        val settings = TunnelSettingsStore(this).read()
+        val store = TunnelSettingsStore(this)
+        val settings = store.read()
+        val lan = store.lanProxy()
+        val chain = store.chain()
+        val state = profiles.read()
+        val active = state.entries.firstOrNull { it.id == TunnelClient.activeProfileId } ?: state.selected
+        val status = TunnelClient.status
+        if (status == ConnectionStatus.READY && active != null && !TunnelClient.alwaysOn) {
+            panel.addView(settingRow(R.drawable.native_refresh, tr("Переподключить VPN", "Reconnect VPN"), active.name, true) {
+                dialog.dismiss()
+                pendingServerSwitch = active.id
+                if (!requestStop()) pendingServerSwitch = null
+                render()
+            })
+            gap(panel, 8)
+            panel.addView(settingRow(R.drawable.home_health, tr("Проверить соединение", "Check connection"), active.name, true) {
+                dialog.dismiss()
+                openDiagnostics()
+            })
+            gap(panel, 8)
+        } else if ((status == ConnectionStatus.IDLE || status == ConnectionStatus.FAILED) && active != null) {
+            panel.addView(settingRow(R.drawable.home_power, tr("Подключить", "Connect"), active.name, true) {
+                dialog.dismiss()
+                requestVpn(active.id)
+            })
+            gap(panel, 8)
+        }
         fun shortcut(destination: Page, description: String) {
-            panel.addView(settingRow(destination.icon, destination.title, description, true) {
+            panel.addView(settingRow(destination.icon, destination.label(this), description, true) {
                 dialog.dismiss()
                 quickSettingsDestination = destination
                 open(destination)
             })
             gap(panel, 8)
         }
-        shortcut(Page.TUNNEL, "MTU · ${settings.mtu}")
-        val active = profiles.read().let { state ->
-            state.entries.firstOrNull { it.id == TunnelClient.activeProfileId } ?: state.selected
+        shortcut(Page.INBOUND, if (lan.enabled) tr("Включена · порт ${lan.port}", "On · port ${lan.port}") else tr("Выключена", "Off"))
+        if (state.entries.size >= 2) {
+            shortcut(Page.CHAIN, if (chain.enabled) tr("Цепочка активна", "Chain enabled") else tr("Выключена", "Off"))
         }
-        shortcut(Page.DNS, if (active?.protocol == Protocol.NAIVE) "Встроенный DNS NaiveProxy" else active?.dns4Override ?: settings.dns4)
+        shortcut(Page.TUNNEL, "MTU · ${settings.mtu}")
+        shortcut(Page.DNS, if (active?.protocol == Protocol.NAIVE) tr("Встроенный DNS NaiveProxy", "Built-in NaiveProxy DNS") else active?.dns4Override ?: settings.dns4)
         shortcut(Page.APPS, profiles.appRouting().mode.title)
         shortcut(Page.GENERAL, themeLabels[selectedTheme()])
-        panel.addView(button("Закрыть", true, dialog::dismiss))
+        panel.addView(settingRow(R.drawable.settings_description, tr("Журнал подключения", "Connection logs"), statusText(status), true) {
+            dialog.dismiss()
+            showLog()
+        })
+        gap(panel, 8)
+        panel.addView(button(tr("Закрыть", "Close"), true, dialog::dismiss))
         showBottomPanel(dialog, panel)
     }
 
@@ -642,9 +982,12 @@ class MainActivity : Activity() {
             selected -> "Выбран"
             else -> "Не выбран"
         }
-        diagnosticCard(content, "Профиль", profile.name)
-        diagnosticCard(content, "Протокол", profile.protocol.label)
-        diagnosticCard(content, "Состояние", profileState)
+        diagnosticCard(content, tr("Профиль", "Profile"), profile.name)
+        diagnosticCard(content, tr("Протокол", "Protocol"), profile.protocol.label)
+        ProfileForm.endpointSummary(profile)?.let { ep ->
+            diagnosticCard(content, tr("Адрес сервера", "Server endpoint"), ep)
+        }
+        diagnosticCard(content, tr("Состояние", "State"), profileState)
         if (subscription == null) {
             diagnosticCard(content, "Источник", "Локальный профиль")
         } else {
@@ -672,9 +1015,18 @@ class MainActivity : Activity() {
             editable && customDns && !profile.removedFromSubscription) { profileDnsDialog(profile) })
         gap(content, 8)
         if (profile.protocol == Protocol.HYSTERIA) {
-            val summary = "SNI: ${profile.tlsSni ?: "Из ссылки"}\nОтпечаток: ${if (profile.tlsPin == null) "Из ссылки" else "Задан"}"
-            content.addView(settingRow(R.drawable.native_shield, "TLS профиля", summary,
+            val summary = "SNI: ${profile.tlsSni ?: tr("Из ссылки", "From link")}\n" +
+                tr("Отпечаток: ", "Pin: ") + (if (profile.tlsPin == null) tr("Из ссылки", "From link") else tr("Задан", "Custom"))
+            content.addView(settingRow(R.drawable.native_shield, "TLS Hysteria2", summary,
                 editable && !profile.removedFromSubscription) { profileTlsDialog(profile) })
+            gap(content, 8)
+            val bwSummary = if (profile.hysteriaUpMbps == null && profile.hysteriaDownMbps == null) {
+                tr("По умолчанию (авто)", "Default (auto)")
+            } else {
+                "↑ ${profile.hysteriaUpMbps ?: "—"} Mbps · ↓ ${profile.hysteriaDownMbps ?: "—"} Mbps"
+            }
+            content.addView(settingRow(R.drawable.native_flash, tr("Полоса Hysteria2", "Hysteria2 bandwidth"), bwSummary,
+                editable && !profile.removedFromSubscription) { profileBandwidthDialog(profile) })
             gap(content, 8)
         }
         val measurement = diagnosticCard(content, "Проверка сервера", "")
@@ -930,8 +1282,39 @@ class MainActivity : Activity() {
             .setPositiveButton("Закрыть", null).show()
     }
 
+    private fun profileBandwidthDialog(profile: Profile) {
+        if (profile.protocol != Protocol.HYSTERIA) return
+        val f = form()
+        f.addView(label(tr("Необязательные лимиты Brutal для Hysteria2 (Мбит/с, 1–10000). Пустые поля отключают ограничение.",
+            "Optional Hysteria2 Brutal bandwidth limits (Mbps, 1–10000). Leave empty for default."), 13, palette.muted))
+        val upField = field(f, tr("Отдача (Mbps)", "Upload (Mbps)"), profile.hysteriaUpMbps?.toString().orEmpty()).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val downField = field(f, tr("Загрузка (Mbps)", "Download (Mbps)"), profile.hysteriaDownMbps?.toString().orEmpty()).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        formDialog(tr("Полоса Hysteria2", "Hysteria2 bandwidth"), f, tr("Сохранить", "Save")) {
+            val upText = upField.text.toString().trim()
+            val downText = downField.text.toString().trim()
+            val up = upText.toIntOrNull()
+            val down = downText.toIntOrNull()
+            when {
+                upText.isNotEmpty() && (up == null || up !in 1..10000) -> { upField.error = "1–10000"; false }
+                downText.isNotEmpty() && (down == null || down !in 1..10000) -> { downField.error = "1–10000"; false }
+                TunnelClient.status.isActive || launching -> { toast(tr("Остановите VPN перед изменением профиля.", "Disconnect VPN first.")); false }
+                else -> {
+                    update { state -> state.copy(entries = state.entries.map {
+                        if (it.id == profile.id && !it.removedFromSubscription) it.copy(hysteriaUpMbps = up, hysteriaDownMbps = down) else it
+                    }) }
+                    true
+                }
+            }
+        }.show()
+    }
+
     private fun navigation(): View = LinearLayout(this).apply {
-        background = shape(palette.surface, 28)
+        background = surfaceDrawable(palette, 28)
+        elevation = dp(2).toFloat()
         layoutParams = LinearLayout.LayoutParams(-1, dp(67)).apply {
             setMargins(dp(16), dp(4), dp(16), dp(10))
         }
@@ -944,9 +1327,9 @@ class MainActivity : Activity() {
                     if (isSelected) background = shape(palette.indicator, 18)
                     addView(icon(destination.icon, color), FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
                 }, fixed(64, 32))
-                addView(label(destination.title, 12, color, isSelected).centered())
+                addView(label(destination.label(this@MainActivity), 12, color, isSelected).centered())
                 setOnClickListener { open(destination) }
-                contentDescription = destination.title
+                contentDescription = destination.label(this@MainActivity)
             }, LinearLayout.LayoutParams(0, -1, 1f))
         }
     }
@@ -1266,47 +1649,21 @@ class MainActivity : Activity() {
     }
 
     private fun profileDialog(profile: Profile? = null) {
-        val form = form()
-        val name = field(form, "Название", profile?.name.orEmpty())
-        val protocols = Protocol.entries
-        val selector = Spinner(this).apply {
-            contentDescription = "Протокол"
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item, protocols.map { it.label })
-                .apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-            setSelection(profile?.protocol?.ordinal ?: 0)
-        }
-        form.addView(selector)
-        val link = field(form, "Ссылка или конфигурация", profile?.link.orEmpty(), secret = true, multiline = true)
-        selector.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>, view: View?, position: Int, id: Long) {
-                link.hint = hint(protocols[position])
-                link.error = null
-            }
-            override fun onNothingSelected(parent: AdapterView<*>) = Unit
-        }
-        form.addView(button("Вставить из буфера", true) { clipboard()?.let(link::setText) })
-        val dialog = formDialog(if (profile == null) "Добавить профиль" else "Изменить профиль", form, "Сохранить") {
-            val protocol = protocols[selector.selectedItemPosition]
-            val address = link.text.toString().trim()
-            if (!protocol.accepts(address)) {
-                link.error = hint(protocol)
-                false
-            } else {
-                val title = name.text.toString().trim().ifEmpty { protocol.label }
-                if (profile != null && (TunnelClient.status.isActive || launching ||
-                        profile !in profiles.read().entries)) {
-                    name.error = "Профиль изменился или VPN уже запущен."
-                    false
-                } else {
-                    update {
-                        if (profile == null) it.save(null, title, protocol, address)
-                        else it.editManualProfile(profile, title, protocol, address)
-                    }
-                    true
+        ProfileEditor.show(
+            context = this,
+            palette = palette,
+            profile = profile,
+            clipboard = ::clipboard,
+            canSubmit = {
+                profile == null || (!TunnelClient.status.isActive && !launching && profile in profiles.read().entries)
+            },
+            onSave = { title, protocol, address ->
+                update {
+                    if (profile == null) it.save(null, title, protocol, address)
+                    else it.editManualProfile(profile, title, protocol, address)
                 }
-            }
-        }
-        dialog.show()
+            },
+        )
     }
 
     private fun subscriptionDialog(url: String = "") {
@@ -1426,33 +1783,99 @@ class MainActivity : Activity() {
 
     private fun selectedTheme(): Int = display.getInt("theme", 0).takeIf { it in themeLabels.indices } ?: 0
 
+    private fun selectedAccent(): AccentChoice = AccentChoice.fromStored(display.getString("accent", null))
+
+    private fun selectedReleaseChannel(): ReleaseChannel =
+        ReleaseChannel.entries.firstOrNull { it.name == display.getString("releaseChannel", null) } ?: ReleaseChannel.STABLE
+
+    private fun tr(ru: String, en: String): String = AppLocale.tr(this, ru, en)
+
     private fun themeDialog() {
-        AlertDialog.Builder(this).setTitle("Оформление")
+        AlertDialog.Builder(this).setTitle(tr("Оформление", "Theme"))
             .setSingleChoiceItems(themeLabels, selectedTheme()) { dialog, selected ->
                 display.edit().putInt("theme", selected).apply()
                 dialog.dismiss()
                 recreate()
-            }.setNegativeButton("Отмена", null).show()
+            }.setNegativeButton(tr("Отмена", "Cancel"), null).show()
+    }
+
+    private fun accentDialog() {
+        val choices = AccentChoice.entries
+        val ru = AppLocale.isRussian(this)
+        val labels = choices.map { if (ru) it.labelRu else it.labelEn }.toTypedArray()
+        AlertDialog.Builder(this).setTitle(tr("Акцентный цвет", "Accent color"))
+            .setSingleChoiceItems(labels, selectedAccent().ordinal) { dialog, index ->
+                display.edit().putString("accent", choices[index].name).apply()
+                dialog.dismiss()
+                recreate()
+            }.setNegativeButton(tr("Отмена", "Cancel"), null).show()
+    }
+
+    private fun languageDialog() {
+        val choices = AppLanguage.entries
+        val ru = AppLocale.isRussian(this)
+        val labels = choices.map { if (ru) it.labelRu else it.labelEn }.toTypedArray()
+        AlertDialog.Builder(this).setTitle(tr("Язык интерфейса", "Language"))
+            .setSingleChoiceItems(labels, AppLocale.current(this).ordinal) { dialog, index ->
+                AppLocale.save(this, choices[index])
+                dialog.dismiss()
+                recreate()
+            }.setNegativeButton(tr("Отмена", "Cancel"), null).show()
     }
 
     private fun showGeneralSettings(content: LinearLayout) {
-        content.addView(settingRow(R.drawable.native_settings, "Оформление", themeLabels[selectedTheme()], true, ::themeDialog))
+        val ru = AppLocale.isRussian(this)
+        content.addView(settingRow(R.drawable.native_settings, tr("Оформление", "Theme"), themeLabels[selectedTheme()], true, ::themeDialog))
         gap(content, 8)
-        content.addView(settingRow(R.drawable.native_settings, "Уменьшение движения",
-            if (display.getBoolean("reduceMotion", false)) "Включено · статичная заставка" else "По настройкам Android",
+        val accent = selectedAccent()
+        content.addView(settingRow(R.drawable.home_tune, tr("Акцентный цвет", "Accent color"),
+            if (ru) accent.labelRu else accent.labelEn, true, ::accentDialog))
+        gap(content, 8)
+        val lang = AppLocale.current(this)
+        content.addView(settingRow(R.drawable.settings_description, tr("Язык", "Language"),
+            if (ru) lang.labelRu else lang.labelEn, true, ::languageDialog))
+        gap(content, 8)
+        content.addView(settingRow(R.drawable.native_settings, tr("Уменьшение движения", "Reduce motion"),
+            if (display.getBoolean("reduceMotion", false)) tr("Включено · статичная заставка", "Enabled · static splash")
+            else tr("По настройкам Android", "Follow Android setting"),
             true) {
             val current = display.getBoolean("reduceMotion", false)
-            AlertDialog.Builder(this).setTitle("Уменьшение движения")
-                .setSingleChoiceItems(arrayOf("По настройкам Android", "Без анимации заставки"), if (current) 1 else 0) { dialog, selected ->
+            AlertDialog.Builder(this).setTitle(tr("Уменьшение движения", "Reduce motion"))
+                .setSingleChoiceItems(arrayOf(tr("По настройкам Android", "Follow Android"),
+                    tr("Без анимации заставки", "Disable splash animation")), if (current) 1 else 0) { dialog, selected ->
                     display.edit().putBoolean("reduceMotion", selected == 1).apply()
                     dialog.dismiss()
                     render()
-                }.setNegativeButton("Отмена", null).show()
+                }.setNegativeButton(tr("Отмена", "Cancel"), null).show()
         })
         gap(content, 8)
-        content.addView(settingRow(R.drawable.native_arrow_down, "Автообновление подписок",
-            if (SubscriptionUpdates.enabled(this)) "Включено · по интервалам подписок" else "Выключено",
+        content.addView(settingRow(R.drawable.native_arrow_down, tr("Автообновление подписок", "Auto-refresh subscriptions"),
+            if (SubscriptionUpdates.enabled(this)) tr("Включено · по интервалам подписок", "Enabled · per-subscription interval")
+            else tr("Выключено", "Off"),
             true, ::subscriptionUpdatesDialog))
+        gap(content, 8)
+        content.addView(uiToggleRow(R.drawable.native_power, tr("Тактильный отклик", "Haptic feedback"),
+            if (hapticsEnabled()) tr("Вибрация при подключении и отключении", "Vibrate on connect and disconnect")
+            else tr("Выключен", "Off"), hapticsEnabled(), palette, true) { checked ->
+            display.edit().putBoolean("haptics", checked).apply()
+            render()
+        })
+        gap(content, 8)
+        val dynNotif = display.getBoolean("dynamicNotification", true)
+        content.addView(uiToggleRow(R.drawable.native_info, tr("Динамическое уведомление", "Dynamic notification"),
+            if (dynNotif) tr("Показывать активный сервер и протокол", "Show active server and protocol")
+            else tr("Только статус подключения", "Connection state only"), dynNotif, palette, true) { checked ->
+            display.edit().putBoolean("dynamicNotification", checked).apply()
+            render()
+        })
+    }
+
+    private fun hapticsEnabled() = display.getBoolean("haptics", true)
+
+    private fun haptic(view: View) {
+        if (!hapticsEnabled()) return
+        view.performHapticFeedback(if (Build.VERSION.SDK_INT >= 30) android.view.HapticFeedbackConstants.CONFIRM
+            else android.view.HapticFeedbackConstants.VIRTUAL_KEY)
     }
 
     private fun showTunnelSettings(content: LinearLayout, editable: Boolean) {
@@ -1488,14 +1911,22 @@ class MainActivity : Activity() {
                     }.setNegativeButton("Отмена", null).show()
             })
             gap(content, 8)
-            content.addView(settingRow(R.drawable.native_power, "Восстановление VPN",
-                if (settings.autoRecover) "Включено · до 4 попыток" else "Выключено", editable) {
-                AlertDialog.Builder(this).setTitle("Восстановление VPN")
-                    .setMessage("После обрыва ядра или возврата сети клиент может пересоздать туннель. Пока туннель закрыт, трафик может идти вне VPN. Это не блокировка трафика.")
-                    .setPositiveButton(if (settings.autoRecover) "Выключить" else "Включить") { _, _ ->
+            content.addView(settingRow(R.drawable.native_power, tr("Восстановление VPN", "VPN auto-recovery"),
+                if (settings.autoRecover) tr("Включено · до 4 попыток", "Enabled · up to 4 retries") else tr("Выключено", "Off"), editable) {
+                AlertDialog.Builder(this).setTitle(tr("Восстановление VPN", "VPN auto-recovery"))
+                    .setMessage(tr("После обрыва ядра или возврата сети клиент может пересоздать туннель. Пока туннель закрыт, трафик может идти вне VPN. Это не блокировка трафика.",
+                        "After a core crash or network return, the client can rebuild the tunnel. Traffic may bypass VPN while recreating. This is not a kill switch."))
+                    .setPositiveButton(if (settings.autoRecover) tr("Выключить", "Disable") else tr("Включить", "Enable")) { _, _ ->
                         store.save(settings.copy(autoRecover = !settings.autoRecover))
                         render()
-                    }.setNegativeButton("Отмена", null).show()
+                    }.setNegativeButton(tr("Отмена", "Cancel"), null).show()
+            })
+            gap(content, 8)
+            content.addView(uiToggleRow(R.drawable.settings_layers, tr("VetroffProxy: только TCP", "VetroffProxy: TCP-only"),
+                tr("Отключить UDP-транспорт в VetroffProxy при блокировке UDP", "Disable UDP transport in VetroffProxy when UDP is throttled"),
+                settings.vetroffTcpOnly, palette, editable) { checked ->
+                store.save(settings.copy(vetroffTcpOnly = checked))
+                render()
             })
         } else {
             val protocol = profiles.read().selected?.protocol
@@ -1637,6 +2068,90 @@ class MainActivity : Activity() {
             EXPORT_CONFIG_DOCUMENT -> exportConfiguration(data?.data.takeIf { resultCode == RESULT_OK })
             EXPORT_ROUTING_DOCUMENT -> if (resultCode == RESULT_OK) data?.data?.let(::exportRouting) else Unit
             RESTORE_ROUTING_DOCUMENT -> if (resultCode == RESULT_OK) data?.data?.let(::restoreRouting) else Unit
+            EXPORT_LOG_DOCUMENT -> exportLog(data?.data.takeIf { resultCode == RESULT_OK })
+            EXPORT_SETTINGS_DOCUMENT -> if (resultCode == RESULT_OK) data?.data?.let(::exportSettings) else Unit
+            IMPORT_SETTINGS_DOCUMENT -> if (resultCode == RESULT_OK) data?.data?.let(::importSettings) else Unit
+        }
+    }
+
+    private fun currentSettingsSnapshot(): AppSettingsSnapshot {
+        val store = TunnelSettingsStore(this)
+        val tunnel = store.read()
+        val filters = store.trafficFilters()
+        val lan = store.lanProxy()
+        return AppSettingsSnapshot(
+            theme = selectedTheme(),
+            accent = selectedAccent().name,
+            language = AppLocale.current(this).name,
+            reduceMotion = display.getBoolean("reduceMotion", false),
+            haptics = hapticsEnabled(),
+            dynamicNotification = display.getBoolean("dynamicNotification", true),
+            releaseChannel = selectedReleaseChannel(),
+            mtu = tunnel.mtu,
+            dns4 = tunnel.dns4,
+            dns6 = tunnel.dns6,
+            ipv6 = tunnel.ipv6,
+            autoRecover = tunnel.autoRecover,
+            vetroffTcpOnly = tunnel.vetroffTcpOnly,
+            excludedRoutes = store.excludedRoutes().map { it.toString() },
+            blockAds = filters.blockAds,
+            blockTelemetry = filters.blockTelemetry,
+            blockMalware = filters.blockMalware,
+            dnsCustomRules = filters.customRules,
+            lanEnabled = lan.enabled,
+            lanPort = lan.port,
+            lanUser = lan.username,
+            lanPassword = lan.password,
+        )
+    }
+
+    private fun exportSettings(uri: Uri) {
+        val snap = currentSettingsSnapshot()
+        val withSecrets = pendingSettingsExportSecrets
+        runDocumentTask({
+            val data = SettingsTransfer.encode(snap, includeSecrets = withSecrets)
+            contentResolver.openOutputStream(uri)?.use { it.write(data) }
+                ?: throw IOException("Could not write settings")
+        }) {
+            toast(if (it.isSuccess) tr("Настройки сохранены.", "Settings exported.") else tr("Не удалось сохранить настройки.", "Export failed."))
+        }
+    }
+
+    private fun importSettings(uri: Uri) {
+        if (TunnelClient.status.isActive || launching) return
+        runDocumentTask({
+            SettingsTransfer.decode(ProfileDocument.readText(contentResolver, uri, SettingsTransfer.MAX_BYTES))
+        }) { result ->
+            val decoded = result.getOrNull()
+            if (decoded == null) {
+                toast(tr("Не удалось прочитать файл настроек.", "Invalid settings file."))
+                return@runDocumentTask
+            }
+            confirm(tr("Импортировать настройки?", "Import settings?"),
+                "MTU ${decoded.mtu} · DNS ${decoded.dns4} · LAN ${if (decoded.lanEnabled) decoded.lanPort else "off"}",
+                tr("Импортировать", "Import")) {
+                if (TunnelClient.status.isActive || launching) {
+                    toast(tr("Остановите VPN перед импортом настроек.", "Disconnect VPN first."))
+                } else {
+                    val store = TunnelSettingsStore(this)
+                    store.save(TunnelSettings(decoded.mtu, decoded.dns4, decoded.dns6, decoded.autoRecover, decoded.ipv6, decoded.vetroffTcpOnly))
+                    store.saveExcludedRoutes(app.vetroff.client.core.RouteExclusions.parse(decoded.excludedRoutes.joinToString("\n")))
+                    store.saveTrafficFilters(app.vetroff.client.core.TrafficFilterState(
+                        decoded.blockAds, decoded.blockTelemetry, decoded.blockMalware, decoded.dnsCustomRules,
+                    ))
+                    store.saveLanProxy(LanProxyConfig(decoded.lanEnabled, decoded.lanPort, decoded.lanUser, decoded.lanPassword))
+                    display.edit()
+                        .putInt("theme", decoded.theme)
+                        .putString("accent", decoded.accent)
+                        .putString("language", decoded.language)
+                        .putBoolean("reduceMotion", decoded.reduceMotion)
+                        .putBoolean("haptics", decoded.haptics)
+                        .putBoolean("dynamicNotification", decoded.dynamicNotification)
+                        .putString("releaseChannel", decoded.releaseChannel.name)
+                        .apply()
+                    recreate()
+                }
+            }
         }
     }
 
@@ -1695,7 +2210,11 @@ class MainActivity : Activity() {
         val routingSummary = if (routing.mode == AppRoutingMode.ALL) routing.mode.title
             else "${routing.mode.title} · ${routing.selection.size}"
         diagnosticCard(content, "Маршрутизация приложений", routingSummary)
-        val applied = diagnosticCard(content, "Параметры запущенного TUN", TunnelClient.appliedParameters ?: "Нет активного туннеля")
+        val applied = diagnosticCard(content, tr("Параметры запущенного TUN", "Applied TUN parameters"), TunnelClient.appliedParameters ?: tr("Нет активного туннеля", "No active tunnel"))
+        val vetroffLive = if (profile?.protocol == Protocol.VETROFF) {
+            diagnosticCard(content, tr("Состояние VetroffProxy AAR", "VetroffProxy AAR snapshot"),
+                TunnelClient.vetroffStatusJson?.takeIf { it.isNotBlank() && it != "{}" } ?: tr("Нет данных активной сессии", "No active session snapshot"))
+        } else null
         gap(content, 12)
         section(content, "Интернет через VPN")
         val activeInternet = diagnosticCard(content, "HTTPS через ядро текущего сеанса", "")
@@ -1743,7 +2262,9 @@ class MainActivity : Activity() {
         })
         refreshDiagnostics = {
             network.text = ConnectionDiagnostics.network(this)
-            applied.text = TunnelClient.appliedParameters ?: "Нет активного туннеля"
+            applied.text = TunnelClient.appliedParameters ?: tr("Нет активного туннеля", "No active tunnel")
+            vetroffLive?.text = TunnelClient.vetroffStatusJson?.takeIf { it.isNotBlank() && it != "{}" }
+                ?: tr("Нет данных активной сессии", "No active session snapshot")
             val session = TunnelClient.readySession
             val isVetroff = profile?.protocol == Protocol.VETROFF
             activeInternet.text = when {
@@ -1826,21 +2347,78 @@ class MainActivity : Activity() {
                 refreshLog()
             }
         }), fixed(42, 48))
-        header.addView(iconAction(R.drawable.native_more, "Поделиться журналом", {
+        header.addView(iconAction(R.drawable.native_more, "Действия с журналом", {
             val text = matchingLog().joinToString("\n") { it.text() }
             if (text.isEmpty()) toast("Нет записей для отправки.")
-            else startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
-                .putExtra(Intent.EXTRA_TEXT, text), null))
+            else AlertDialog.Builder(this).setTitle("Журнал")
+                .setItems(arrayOf("Отправить", "Сохранить в файл")) { _, choice ->
+                    if (choice == 0) startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_TEXT, text), null))
+                    else {
+                        pendingLogExport = diagnosticLogHeader() + text + "\n"
+                        val stamp = DateFormat.format("yyyyMMdd-HHmmss", System.currentTimeMillis())
+                        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("text/plain").putExtra(Intent.EXTRA_TITLE, "VetrOFF-log-$stamp.txt")
+                        try {
+                            startActivityForResult(intent, EXPORT_LOG_DOCUMENT)
+                        } catch (_: ActivityNotFoundException) {
+                            pendingLogExport = null
+                            toast("Android не нашёл приложение для выбора файла.")
+                        }
+                    }
+                }.setNegativeButton("Отмена", null).show()
         }), fixed(42, 48))
+    }
+
+    /** Header for exported logs. It never includes links, passwords or subscription tokens. */
+    private fun diagnosticLogHeader(): String {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        val state = profiles.read()
+        val active = state.entries.firstOrNull { it.id == TunnelClient.activeProfileId } ?: state.selected
+        return buildString {
+            appendLine("VetrOFF Client ${info.versionName} (${info.longVersionCode})")
+            appendLine("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}")
+            appendLine("VPN: ${statusText(TunnelClient.status)} · протокол: ${active?.protocol?.label ?: "—"}")
+            appendLine("Маршрутизация: ${profiles.appRouting().mode.title}")
+            TunnelClient.appliedParameters?.let { appendLine(it) }
+            appendLine("---")
+        }
+    }
+
+    private fun exportLog(uri: Uri?) {
+        val text = pendingLogExport
+        pendingLogExport = null
+        if (uri == null || text == null) return
+        runDocumentTask({
+            contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                ?: throw IOException("Could not write log")
+        }) {
+            toast(if (it.isSuccess) "Журнал сохранён." else "Не удалось сохранить журнал.")
+        }
     }
 
     private fun showLogContent() {
         val content = column().apply { setPadding(dp(20), dp(8), dp(20), dp(16)) }
-        val search = field(content, "Поиск в журнале", logSearch)
-        val filter = Spinner(this).apply {
-            contentDescription = "Уровень журнала"
+        val search = field(content, tr("Поиск в журнале", "Search logs"), logSearch)
+        val filtersRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val sourceFilter = Spinner(this).apply {
+            contentDescription = tr("Источник журнала", "Log source")
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item,
-                listOf("Все уровни") + TunnelLog.Level.entries.map { it.title })
+                listOf(tr("Все источники", "All sources")) + TunnelLog.Source.entries.map { it.title })
+                .apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            setSelection(logSource?.ordinal?.plus(1) ?: 0)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, selected: View?, index: Int, id: Long) {
+                    logSource = TunnelLog.Source.entries.getOrNull(index - 1)
+                    refreshLog()
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
+        }
+        val levelFilter = Spinner(this).apply {
+            contentDescription = tr("Уровень журнала", "Log level")
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item,
+                listOf(tr("Все уровни", "All levels")) + TunnelLog.Level.entries.map { it.title })
                 .apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
             setSelection(logLevel?.ordinal?.plus(1) ?: 0)
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -1851,7 +2429,9 @@ class MainActivity : Activity() {
                 override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             }
         }
-        content.addView(filter, LinearLayout.LayoutParams(-1, dp(48)))
+        filtersRow.addView(sourceFilter, LinearLayout.LayoutParams(0, dp(48), 1f))
+        filtersRow.addView(levelFilter, LinearLayout.LayoutParams(0, dp(48), 1f))
+        content.addView(filtersRow)
         val rows = column()
         logRows = rows
         content.addView(ScrollView(this).apply { addView(rows) }, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -1861,7 +2441,9 @@ class MainActivity : Activity() {
     }
 
     private fun matchingLog(): List<TunnelLog.Entry> = (frozenLog ?: TunnelClient.logs(this)).filter {
-        (logLevel == null || logLevel == it.level) && it.text().contains(logSearch.trim(), ignoreCase = true)
+        (logLevel == null || logLevel == it.level) &&
+            (logSource == null || logSource == it.source) &&
+            it.text().contains(logSearch.trim(), ignoreCase = true)
     }
 
     private fun refreshLog() {
@@ -1870,13 +2452,18 @@ class MainActivity : Activity() {
         if (entries == renderedLog) return
         renderedLog = entries
         rows.removeAllViews()
-        if (entries.isEmpty()) rows.addView(label("Нет записей", 14, palette.muted))
+        if (entries.isEmpty()) rows.addView(label(tr("Нет записей", "No entries"), 14, palette.muted))
         for (entry in entries) {
             rows.addView(column().apply {
-                background = shape(palette.surface, 12)
+                background = surfaceDrawable(palette, 14)
                 setPadding(dp(12), dp(8), dp(12), dp(8))
-                val color = if (entry.level == TunnelLog.Level.ERROR) palette.error else palette.accent
-                addView(label("${entry.time}  ·  ${entry.level.title}", 12, color, true))
+                val color = when (entry.level) {
+                    TunnelLog.Level.ERROR -> palette.error
+                    TunnelLog.Level.WARN -> palette.warning
+                    TunnelLog.Level.DEBUG -> palette.muted
+                    TunnelLog.Level.INFO -> palette.accent
+                }
+                addView(label("${entry.time}  ·  [${entry.source.title}]  ·  ${entry.level.title}", 12, color, true))
                 addView(label(entry.message, 14, palette.text).apply { setTextIsSelectable(true) })
             })
             gap(rows, 6)
@@ -1910,6 +2497,89 @@ class MainActivity : Activity() {
         content.addView(settingRow(R.drawable.settings_layers, "Форк VetrOFF", "SawaMEN/hiddify-app", true) {
             openProjectLink("https://github.com/SawaMEN/hiddify-app")
         })
+        gap(content, 16)
+        section(content, tr("Обновления", "Updates"))
+        val channel = selectedReleaseChannel()
+        content.addView(settingRow(R.drawable.home_tune, tr("Канал релизов", "Release channel"),
+            if (channel == ReleaseChannel.PRERELEASE) tr("Включая предварительные", "Including pre-releases")
+            else tr("Только стабильные", "Stable releases only"), true) {
+            AlertDialog.Builder(this).setTitle(tr("Канал релизов", "Release channel"))
+                .setSingleChoiceItems(arrayOf(tr("Только стабильные", "Stable only"),
+                    tr("Включая предварительные", "Including pre-releases")), channel.ordinal) { dialog, idx ->
+                    display.edit().putString("releaseChannel", ReleaseChannel.entries[idx].name).apply()
+                    updateResult = null
+                    dialog.dismiss()
+                    render()
+                }.setNegativeButton(tr("Отмена", "Cancel"), null).show()
+        })
+        gap(content, 8)
+        val installed = info.versionName.orEmpty()
+        val updateText = when (val result = updateResult) {
+            null -> if (checkingUpdate) tr("Проверка…", "Checking…") else "GitHub Releases"
+            is AppUpdates.Result.Available -> tr("Доступна версия ", "Available: ") + result.release.version +
+                if (result.release.prerelease) " (pre)" else ""
+            AppUpdates.Result.UpToDate -> tr("Установлена последняя версия", "Up to date")
+            AppUpdates.Result.NoReleases -> tr("Опубликованных релизов пока нет", "No published releases yet")
+            AppUpdates.Result.Failed -> tr("Не удалось проверить обновления", "Update check failed")
+        }
+        content.addView(settingRow(R.drawable.native_arrow_down, tr("Проверить обновления", "Check for updates"), updateText, !checkingUpdate) {
+            when (val result = updateResult) {
+                is AppUpdates.Result.Available -> openProjectLink(result.release.page)
+                else -> checkForUpdates(installed)
+            }
+        })
+        gap(content, 8)
+        content.addView(label("Клиент только открывает страницу релиза. APK устанавливается вручную; обновление поверх возможно только с той же подписью.", 13, palette.muted))
+        gap(content, 16)
+        section(content, "Компоненты")
+        val cores = AppUpdates.bundledCores(this)
+        content.addView(settingRow(R.drawable.native_flash, "Ядра протоколов",
+            if (cores.isEmpty()) "Сведения недоступны" else cores.joinToString(" · ") { it.first }, cores.isNotEmpty()) {
+            AlertDialog.Builder(this).setTitle("Ядра протоколов")
+                .setMessage(cores.joinToString("\n\n") { "${it.first}\n${it.second}" } +
+                    "\n\nВерсии и SHA-256 официальных релизов закреплены при сборке.")
+                .setPositiveButton("Закрыть", null).show()
+        })
+        gap(content, 8)
+        val licenses = AppUpdates.licenses(this)
+        content.addView(settingRow(R.drawable.settings_description, "Лицензии", "${licenses.size} компонентов", licenses.isNotEmpty()) {
+            AlertDialog.Builder(this).setTitle("Лицензии")
+                .setItems(licenses.map { it.removeSuffix(".txt") }.toTypedArray()) { _, index ->
+                    showLicense(licenses[index])
+                }.setNegativeButton("Закрыть", null).show()
+        })
+    }
+
+    private fun checkForUpdates(installed: String) {
+        if (checkingUpdate) return
+        checkingUpdate = true
+        updateResult = null
+        val channel = selectedReleaseChannel()
+        render()
+        internetWorker.execute {
+            val result = AppUpdates.check(installed, channel)
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                checkingUpdate = false
+                updateResult = result
+                if (page == Page.ABOUT) render()
+            }
+        }
+    }
+
+    private fun showLicense(name: String) {
+        val text = AppUpdates.license(this, name) ?: run {
+            toast("Не удалось открыть лицензию.")
+            return
+        }
+        val body = label(text, 12, palette.text).apply {
+            setTextIsSelectable(true)
+            typeface = android.graphics.Typeface.MONOSPACE
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        AlertDialog.Builder(this).setTitle(name.removeSuffix(".txt"))
+            .setView(ScrollView(this).apply { addView(body) })
+            .setPositiveButton("Закрыть", null).show()
     }
 
     private fun openProjectLink(url: String) {
@@ -1970,21 +2640,7 @@ class MainActivity : Activity() {
     }
 
     private fun settingRow(iconId: Int, title: String, description: String, enabled: Boolean,
-                           click: () -> Unit) = LinearLayout(this).apply {
-        background = shape(palette.surface, 20)
-        gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(66)
-        setPadding(dp(16), dp(10), dp(14), dp(10))
-        addView(icon(iconId, palette.accent), fixed(24, 24).apply { marginEnd = dp(14) })
-        addView(column().apply {
-            addView(label(title, 16, palette.text, true))
-            addView(label(description, 13, palette.muted))
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        addView(icon(R.drawable.native_chevron, palette.muted), fixed(22, 22))
-        setOnClickListener { click() }
-        isEnabled = enabled
-        alpha = if (enabled) 1f else .55f
-    }
+                           click: () -> Unit) = uiSettingRow(iconId, title, description, palette, enabled, click)
 
 
 
@@ -2073,6 +2729,9 @@ class MainActivity : Activity() {
         const val EXPORT_CONFIG_DOCUMENT = 105
         const val EXPORT_ROUTING_DOCUMENT = 106
         const val RESTORE_ROUTING_DOCUMENT = 107
+        const val EXPORT_LOG_DOCUMENT = 108
+        const val EXPORT_SETTINGS_DOCUMENT = 109
+        const val IMPORT_SETTINGS_DOCUMENT = 110
         val themeLabels = arrayOf("Системная", "Светлая", "Тёмная", "Чёрная (AMOLED)")
     }
 }

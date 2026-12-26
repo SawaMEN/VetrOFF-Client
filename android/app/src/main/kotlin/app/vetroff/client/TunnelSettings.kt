@@ -2,8 +2,17 @@ package app.vetroff.client
 
 import android.content.Context
 import app.vetroff.client.core.DnsAddress
+import app.vetroff.client.core.LanProxyConfig
+import app.vetroff.client.core.TrafficFilterState
 
-internal data class TunnelSettings(val mtu: Int, val dns4: String, val dns6: String, val autoRecover: Boolean = false, val ipv6: Boolean = true) {
+internal data class TunnelSettings(
+    val mtu: Int,
+    val dns4: String,
+    val dns6: String,
+    val autoRecover: Boolean = false,
+    val ipv6: Boolean = true,
+    val vetroffTcpOnly: Boolean = false,
+) {
     companion object {
         val MTU_RANGE = 1280..1500
         val DEFAULT = TunnelSettings(1500, "9.9.9.9", "2620:fe::fe")
@@ -11,6 +20,12 @@ internal data class TunnelSettings(val mtu: Int, val dns4: String, val dns6: Str
         fun validDns(value: String, ipv6: Boolean): Boolean = DnsAddress.valid(value, ipv6)
     }
 }
+
+internal data class ChainSelection(
+    val enabled: Boolean = false,
+    val entryProfileId: String = "",
+    val exitProfileId: String = "",
+)
 
 internal class TunnelSettingsStore(context: Context) {
     private val preferences = context.getSharedPreferences("tunnel", Context.MODE_PRIVATE)
@@ -23,6 +38,7 @@ internal class TunnelSettingsStore(context: Context) {
             preferences.getString("dns6", null)?.takeIf { TunnelSettings.validDns(it, true) } ?: default.dns6,
             preferences.getBoolean("autoRecover", false),
             preferences.getBoolean("ipv6", true),
+            preferences.getBoolean("vetroffTcpOnly", false),
         )
     }
 
@@ -36,17 +52,78 @@ internal class TunnelSettingsStore(context: Context) {
         preferences.edit().putString("excludedRoutes", validated.joinToString("\n")).apply()
     }
 
+    fun trafficFilters(): TrafficFilterState = TrafficFilterState(
+        blockAds = preferences.getBoolean("filterAds", false),
+        blockTelemetry = preferences.getBoolean("filterTelemetry", false),
+        blockMalware = preferences.getBoolean("filterMalware", false),
+        customRules = dnsFilterRules(),
+    )
+
+    fun saveTrafficFilters(state: TrafficFilterState) {
+        val custom = app.vetroff.client.core.DnsFilterPolicy.rules(state.customRules)
+        preferences.edit()
+            .putBoolean("filterAds", state.blockAds)
+            .putBoolean("filterTelemetry", state.blockTelemetry)
+            .putBoolean("filterMalware", state.blockMalware)
+            .putString("dnsFilterRules", custom)
+            .apply()
+    }
+
     fun dnsFilterRules(): String = runCatching {
         app.vetroff.client.core.DnsFilterPolicy.rules(preferences.getString("dnsFilterRules", "").orEmpty())
+    }.getOrDefault("")
+
+    fun effectiveDnsFilterRules(): String = runCatching {
+        trafficFilters().effectiveRules()
     }.getOrDefault("")
 
     fun saveDnsFilterRules(text: String) {
         preferences.edit().putString("dnsFilterRules", app.vetroff.client.core.DnsFilterPolicy.rules(text)).apply()
     }
 
+    fun lanProxy(): LanProxyConfig = runCatching {
+        LanProxyConfig(
+            enabled = preferences.getBoolean("lanEnabled", false),
+            port = preferences.getInt("lanPort", LanProxyConfig.DEFAULT_PORT),
+            username = preferences.getString("lanUser", LanProxyConfig.DEFAULT_USER).orEmpty().ifBlank { LanProxyConfig.DEFAULT_USER },
+            password = preferences.getString("lanPassword", "").orEmpty(),
+        ).validated()
+    }.getOrDefault(LanProxyConfig())
+
+    fun saveLanProxy(config: LanProxyConfig) {
+        val valid = config.validated()
+        preferences.edit()
+            .putBoolean("lanEnabled", valid.enabled)
+            .putInt("lanPort", valid.port)
+            .putString("lanUser", valid.username)
+            .putString("lanPassword", valid.password)
+            .apply()
+    }
+
+    fun chain(): ChainSelection = ChainSelection(
+        enabled = preferences.getBoolean("chainEnabled", false),
+        entryProfileId = preferences.getString("chainEntryId", "").orEmpty(),
+        exitProfileId = preferences.getString("chainExitId", "").orEmpty(),
+    )
+
+    fun saveChain(selection: ChainSelection) {
+        preferences.edit()
+            .putBoolean("chainEnabled", selection.enabled)
+            .putString("chainEntryId", selection.entryProfileId)
+            .putString("chainExitId", selection.exitProfileId)
+            .apply()
+    }
+
     fun save(settings: TunnelSettings) {
         preferences.edit().putInt("mtu", settings.mtu)
             .putString("dns4", settings.dns4).putString("dns6", settings.dns6)
-            .putBoolean("autoRecover", settings.autoRecover).putBoolean("ipv6", settings.ipv6).apply()
+            .putBoolean("autoRecover", settings.autoRecover)
+            .putBoolean("ipv6", settings.ipv6)
+            .putBoolean("vetroffTcpOnly", settings.vetroffTcpOnly)
+            .apply()
+    }
+
+    fun reset() {
+        preferences.edit().clear().apply()
     }
 }

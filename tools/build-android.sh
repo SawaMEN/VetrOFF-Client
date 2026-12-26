@@ -46,6 +46,9 @@ for component in hev-task-system lwip yaml; do
 done
 cp "$root/tools/licenses/"*.txt "$stage/assets/licenses/"
 cp "$root/cores.lock.json" "$stage/assets/"
+if [[ -d "$src/assets" ]]; then
+    cp -r "$src/assets/"* "$stage/assets/"
+fi
 cp "$kotlin_home/license/LICENSE.txt" "$stage/assets/licenses/Kotlin.txt"
 cp "$kotlin_home/license/NOTICE.txt" "$stage/assets/licenses/Kotlin-NOTICE.txt"
 
@@ -93,5 +96,5 @@ fi
 "$build_tools/zipalign" -c -P 16 4 "$stage/$apk"
 python3 "$root/tools/apk-size-report.py" "$stage/$apk" > "$out/apk-size-report.json"
 mv "$stage/$apk" "$out/"
-tar -czf "$out/sudoku-v0.5.2-1-android-source.tar.gz" --exclude=.git -C "$stage" sudoku
+tar -czf "$out/sudoku-v0.5.2-2-android-source.tar.gz" --exclude=.git -C "$stage" sudoku
 echo "$out/$apk"

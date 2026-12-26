@@ -17,10 +17,11 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import app.vetroff.client.core.ConnectionStatus
-import app.vetroff.client.core.RecoveryPolicy
 import app.vetroff.client.core.Protocol
+import app.vetroff.client.core.RecoveryPolicy
 import app.vetroff.client.core.TrafficCounters
 import app.vetroff.client.core.TrafficSample
+import app.vetroff.client.core.VetroffTraffic
 import com.vetroff.androidtun.Androidtun
 import com.vetroff.androidtun.Session
 import java.util.concurrent.Future
@@ -47,7 +48,7 @@ class TunnelService : VpnService() {
     private var ownsTunnel = false
     private var destroyed = false
     private var stoppedStatus: ConnectionStatus? = null
-    @Volatile private var childProcess: Process? = null
+    private val childProcesses = java.util.concurrent.CopyOnWriteArrayList<Process>()
     private val stopDeadline = Runnable(::forceStop)
     private var recoveryEnabled = false
     private var lastPolicyCheck = 0L
@@ -108,7 +109,7 @@ class TunnelService : VpnService() {
             )
             observingNetworks = true
         } catch (_: RuntimeException) {
-            TunnelLog.add("Android не разрешил отслеживать смену сети", TunnelLog.Level.ERROR)
+            TunnelLog.add("Android не разрешил отслеживать смену сети", TunnelLog.Level.ERROR, TunnelLog.Source.VPN)
         }
     }
 
@@ -117,7 +118,7 @@ class TunnelService : VpnService() {
         refreshSystemPolicy()
         if (intent?.action == STOP) {
             if (systemAlwaysOn) {
-                TunnelLog.add("Отключение постоянного VPN выполняется в настройках Android")
+                TunnelLog.add("Отключение постоянного VPN выполняется в настройках Android", TunnelLog.Level.WARN, TunnelLog.Source.VPN)
                 return START_NOT_STICKY
             }
             stopTunnel(ConnectionStatus.IDLE)
@@ -141,7 +142,7 @@ class TunnelService : VpnService() {
         try {
             startForeground(NOTIFICATION_ID, notification("Запуск туннеля…"))
         } catch (_: RuntimeException) {
-            TunnelLog.add("Android не разрешил запустить службу VPN", TunnelLog.Level.ERROR)
+            TunnelLog.add("Android не разрешил запустить службу VPN", TunnelLog.Level.ERROR, TunnelLog.Source.VPN)
             stopTunnel(ConnectionStatus.FAILED)
             return START_NOT_STICKY
         }
@@ -158,7 +159,7 @@ class TunnelService : VpnService() {
                         return@post
                     }
                     if (selected == null) {
-                        TunnelLog.add("Для постоянного VPN нет доступного профиля", TunnelLog.Level.ERROR)
+                        TunnelLog.add("Для постоянного VPN нет доступного профиля", TunnelLog.Level.ERROR, TunnelLog.Source.VPN)
                         stopTunnel(ConnectionStatus.FAILED)
                         return@post
                     }
@@ -179,6 +180,7 @@ class TunnelService : VpnService() {
             return
         }
         val profile = request.profile
+        val effectiveProtocol = request.chainExit?.protocol ?: profile.protocol
         try {
             if (closing) return
             if (prepare(this) != null) {
@@ -187,30 +189,32 @@ class TunnelService : VpnService() {
             }
             val startedAt = SystemClock.elapsedRealtime()
             val settings = request.settings
-            val plan = app.vetroff.client.core.TunnelRoutePlan.create(profile.protocol, settings.ipv6,
+            val plan = app.vetroff.client.core.TunnelRoutePlan.create(
+                effectiveProtocol, settings.ipv6,
                 settings.dns4, settings.dns6, request.excludedRoutes,
-                android.os.Build.VERSION.SDK_INT >= 33, isLockdownEnabled)
+                android.os.Build.VERSION.SDK_INT >= 33, isLockdownEnabled,
+            )
             val ipv6 = plan.ipv6
             val builder = Builder().setSession("VetrOFF").setMtu(settings.mtu).setBlocking(false)
                 .addAddress(app.vetroff.client.core.TunnelRoutePlan.TUN_IPV4, 30).addRoute("0.0.0.0", 0)
             if (ipv6) builder.addAddress(app.vetroff.client.core.TunnelRoutePlan.TUN_IPV6, 64).addRoute("::", 0)
             // Omitting every IPv6 address, route and DNS server blocks that family for VPN apps.
-            // Never call allowFamily(AF_INET6) here.
             if (!configureAppRouting(builder, request.include, request.apps)) {
                 failTunnel("Для режима «Только выбранные через VPN» нет установленных приложений")
                 return
             }
             val dns = plan.dns
             val dnsFilter = request.dnsFilterRules.isNotBlank() &&
-                app.vetroff.client.core.DnsFilterPolicy.supported(profile.protocol)
+                app.vetroff.client.core.DnsFilterPolicy.supported(effectiveProtocol)
             dns.forEach { builder.addDnsServer(it) }
             if (profile.protocol != Protocol.VETROFF) {
-                socks = SocksTunnel.prepare(this, profile, { childProcess = it }) { closing }
+                socks = SocksTunnel.prepare(this, profile, request.chainExit, { childProcesses.add(it) }) { closing }
             }
             if (closing) return
-            // Re-evaluate the system policy immediately before establishing the interface.
-            val routes = app.vetroff.client.core.RouteExclusions.plan(request.excludedRoutes, ipv6, dns,
-                android.os.Build.VERSION.SDK_INT >= 33, isLockdownEnabled)
+            val routes = app.vetroff.client.core.RouteExclusions.plan(
+                request.excludedRoutes, ipv6, dns,
+                android.os.Build.VERSION.SDK_INT >= 33, isLockdownEnabled,
+            )
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 routes.accepted.forEach { builder.excludeRoute(android.net.IpPrefix(it.address, it.length)) }
             }
@@ -225,7 +229,7 @@ class TunnelService : VpnService() {
                 }
                 "$title: ${it.value}"
             }
-            if (routeWarnings.isNotEmpty()) TunnelLog.add("IP-исключения: $routeWarnings")
+            if (routeWarnings.isNotEmpty()) TunnelLog.add("IP-исключения: $routeWarnings", TunnelLog.Level.WARN, TunnelLog.Source.VPN)
             val descriptor = builder.establish()
             if (descriptor == null) {
                 failTunnel("Android не создал VPN-интерфейс")
@@ -234,31 +238,53 @@ class TunnelService : VpnService() {
             tun = descriptor
             if (closing) return
             if (profile.protocol == Protocol.VETROFF) {
-                session = Androidtun.start(profile.link, descriptor.fd, settings.mtu, settings.dns4, settings.dns6, false)
+                session = Androidtun.start(profile.link, descriptor.fd, settings.mtu, settings.dns4, settings.dns6, settings.vetroffTcpOnly)
+                if (request.lanConfig.enabled) {
+                    TunnelLog.add("Раздача по LAN недоступна для VetroffProxy (прямой TUN AAR)", TunnelLog.Level.WARN, TunnelLog.Source.LAN)
+                }
             } else {
-                checkNotNull(socks).attach(profile.protocol, descriptor, settings.mtu, ipv6,
-                    if (dnsFilter) request.dnsFilterRules else "", dns)
+                checkNotNull(socks).attach(
+                    effectiveProtocol, descriptor, settings.mtu, ipv6,
+                    if (dnsFilter) request.dnsFilterRules else "", dns,
+                    request.lanConfig.takeIf { it.enabled },
+                )
             }
             main.post {
                 if (!closing) {
                     everReady = true
                     readyAt = SystemClock.elapsedRealtime()
-                    appliedParameters = "MTU ${settings.mtu} · " +
-                        (if (ipv6) "IPv4/IPv6" else "IPv4") +
-                        "\nDNS: " + dns.joinToString(", ") +
-                        "\nDNS-фильтр: " + when {
-                            dnsFilter -> "экспериментальный UDP"
+                    connectedSinceElapsed = readyAt
+                    lanActive = socks?.lanActive == true
+                    val chainText = request.chainExit?.let { exit ->
+                        "${profile.name.ifBlank { profile.protocol.label }} → ${exit.name.ifBlank { exit.protocol.label }}"
+                    }
+                    chainSummary = chainText
+                    appliedParameters = buildString {
+                        append("MTU ${settings.mtu} · ")
+                        append(if (ipv6) "IPv4/IPv6" else "IPv4")
+                        if (profile.protocol == Protocol.VETROFF && settings.vetroffTcpOnly) append(" · TCP-only")
+                        append("\nDNS: ").append(dns.joinToString(", "))
+                        append("\nDNS-фильтр: ").append(when {
+                            dnsFilter -> "активен (${request.dnsFilterRules.lines().size} правил)"
                             request.dnsFilterRules.isNotBlank() -> "не поддерживается ядром"
                             else -> "выключен"
-                        } +
-                        "\nIP-исключения: ${routes.accepted.size} из ${routes.requested}" +
-                        (if (routeWarnings.isEmpty()) "" else "\nПропущено: $routeWarnings") +
-                        "\nЗапуск: ${readyAt - startedAt} мс"
+                        })
+                        if (chainText != null) append("\nЦепочка: $chainText")
+                        if (lanActive) append("\nLAN-прокси: порт ${request.lanConfig.port}")
+                        append("\nIP-исключения: ${routes.accepted.size} из ${routes.requested}")
+                        if (routeWarnings.isNotEmpty()) append("\nПропущено: $routeWarnings")
+                        append("\nЗапуск: ${readyAt - startedAt} мс")
+                    }
                     activeSocks = socks
                     monitor = worker.scheduleWithFixedDelay(::checkSession, 1, 1, TimeUnit.SECONDS)
                     publish(ConnectionStatus.READY)
+                    val notifText = if (request.dynamicNotification) {
+                        val label = profile.name.ifBlank { profile.protocol.label }
+                        if (chainText != null) "$label → ${request.chainExit.protocol.label}"
+                        else "$label · ${profile.protocol.label}"
+                    } else "VPN-интерфейс запущен"
                     getSystemService(NotificationManager::class.java)
-                        .notify(NOTIFICATION_ID, notification("VPN-интерфейс запущен"))
+                        .notify(NOTIFICATION_ID, notification(notifText))
                 }
             }
         } catch (_: InterruptedException) {
@@ -282,7 +308,6 @@ class TunnelService : VpnService() {
                 // Apps can be removed between saving the list and starting the VPN.
             }
         }
-        // Android treats an empty allowlist as an unrestricted VPN.
         return !include || added
     }
 
@@ -313,9 +338,17 @@ class TunnelService : VpnService() {
             failTunnel("Ядро завершило работу", true)
             return
         }
-        val stats = runCatching { socks?.trafficCounters() }.getOrNull()
-        if (stats != null && stats.size >= 4) {
-            val current = TrafficCounters(stats[3], stats[1], SystemClock.elapsedRealtime())
+        // VetroffProxy live status snapshot for Diagnostics.
+        session?.let { active ->
+            vetroffStatusJson = runCatching { active.statusJSON() }.getOrNull()
+        }
+        // hev-socks5-tunnel: [tx packets, tx bytes, rx packets, rx bytes]; VetroffProxy AAR: aggregate JSON.
+        val totals = runCatching {
+            socks?.trafficCounters()?.takeIf { it.size >= 4 }?.let { it[3] to it[1] }
+                ?: session?.let { VetroffTraffic.totals(it.trafficJSON()) }
+        }.getOrNull()
+        if (totals != null) {
+            val current = TrafficCounters(totals.first, totals.second, SystemClock.elapsedRealtime())
             traffic = current.sample(previousTraffic)
             previousTraffic = current
         }
@@ -336,20 +369,19 @@ class TunnelService : VpnService() {
             if (!closing && !cleaningForRecovery && !waitingForRecovery) {
                 if (recoverable && recoveryEnabled && everReady) recover(reason)
                 else {
-                    TunnelLog.add(reason, TunnelLog.Level.ERROR)
+                    TunnelLog.add(reason, TunnelLog.Level.ERROR, TunnelLog.Source.VPN)
                     stopTunnel(ConnectionStatus.FAILED)
                 }
             }
         }
     }
 
-    // All recovery decisions run on the main looper; native cleanup runs on the single worker.
     private fun recover(reason: String) {
         if (closing || cleaningForRecovery || waitingForRecovery) return
         if (status == ConnectionStatus.READY && RecoveryPolicy.canReset(SystemClock.elapsedRealtime() - readyAt)) attempts = 0
-        TunnelLog.add(reason, TunnelLog.Level.ERROR)
+        TunnelLog.add(reason, TunnelLog.Level.ERROR, TunnelLog.Source.VPN)
         if (attempts >= RecoveryPolicy.MAX_RETRIES || recoveryRequest == null) {
-            TunnelLog.add("Лимит восстановления исчерпан", TunnelLog.Level.ERROR)
+            TunnelLog.add("Лимит восстановления исчерпан", TunnelLog.Level.ERROR, TunnelLog.Source.VPN)
             stopTunnel(ConnectionStatus.FAILED)
             return
         }
@@ -381,7 +413,6 @@ class TunnelService : VpnService() {
     private fun scheduleRecovery() {
         main.removeCallbacks(retry)
         if (closing || !waitingForRecovery) return
-        // Do not poll or consume attempts while Android reports no underlying network.
         if (observingNetworks && underlyingNetworks.isEmpty()) {
             getSystemService(NotificationManager::class.java)
                 .notify(NOTIFICATION_ID, notification("Ожидание сети…"))
@@ -401,7 +432,7 @@ class TunnelService : VpnService() {
         waitingForRecovery = false
         lostAllNetworks = false
         attempts++
-        TunnelLog.add("Восстановление VPN: попытка $attempts из ${RecoveryPolicy.MAX_RETRIES}")
+        TunnelLog.add("Восстановление VPN: попытка $attempts из ${RecoveryPolicy.MAX_RETRIES}", TunnelLog.Level.INFO, TunnelLog.Source.VPN)
         val request = recoveryRequest
         startup = worker.submit { startTunnel(request) }
     }
@@ -441,23 +472,22 @@ class TunnelService : VpnService() {
     }
 
     private fun forceStop() {
-        // Only the :vpn process exits. Android closes its remaining native descriptors.
-        runCatching { childProcess?.destroyForcibly() }
+        childProcesses.forEach { runCatching { it.destroyForcibly() } }
+        childProcesses.clear()
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         android.os.Process.killProcess(android.os.Process.myPid())
     }
 
     private fun closeTunnel(): Boolean {
-        // The Go session owns a duplicate. The SOCKS bridge borrows the original fd.
         val socksClosed = runCatching { socks?.close() }.isSuccess
         val deviceClosed = runCatching { tun?.close() }.isSuccess
         val sessionClosed = runCatching { session?.stop() }.isSuccess
         session = null
         socks = null
         tun = null
-        if (socksClosed) childProcess = null
+        if (socksClosed) childProcesses.clear()
         if (!socksClosed || !deviceClosed || !sessionClosed) {
-            TunnelLog.add("Ядро или интерфейс VPN не подтвердили остановку", TunnelLog.Level.ERROR)
+            TunnelLog.add("Ядро или интерфейс VPN не подтвердили остановку", TunnelLog.Level.ERROR, TunnelLog.Source.VPN)
             return false
         }
         return true
@@ -483,6 +513,10 @@ class TunnelService : VpnService() {
             activeSocks = null
             traffic = null
             appliedParameters = null
+            connectedSinceElapsed = 0L
+            vetroffStatusJson = null
+            lanActive = false
+            chainSummary = null
         }
         status = value
         if (!value.isActive) activeProfileId = null
@@ -495,7 +529,7 @@ class TunnelService : VpnService() {
             ConnectionStatus.STOPPING -> "Закрытие VPN"
             ConnectionStatus.FAILED -> "VPN отключён из-за ошибки"
         }
-        TunnelLog.add(event, if (value == ConnectionStatus.FAILED) TunnelLog.Level.ERROR else TunnelLog.Level.INFO)
+        TunnelLog.add(event, if (value == ConnectionStatus.FAILED) TunnelLog.Level.ERROR else TunnelLog.Level.INFO, TunnelLog.Source.VPN)
         sendBroadcast(Intent(STATE_CHANGED).setPackage(packageName))
     }
 
@@ -521,6 +555,10 @@ class TunnelService : VpnService() {
         @Volatile var status = ConnectionStatus.IDLE
             private set
         @Volatile private var appliedParameters: String? = null
+        @Volatile private var connectedSinceElapsed = 0L
+        @Volatile private var vetroffStatusJson: String? = null
+        @Volatile private var lanActive = false
+        @Volatile private var chainSummary: String? = null
         @Volatile private var systemAlwaysOn = false
         @Volatile private var systemLockdown = false
         @Volatile private var handled = false
@@ -549,6 +587,10 @@ class TunnelService : VpnService() {
             putBoolean("alwaysOn", systemAlwaysOn)
             putBoolean("lockdown", systemLockdown)
             putString("appliedParameters", appliedParameters)
+            putLong("connectedSince", connectedSinceElapsed)
+            putString("vetroffStatus", vetroffStatusJson)
+            putBoolean("lanActive", lanActive)
+            putString("chainSummary", chainSummary)
             putLong("revision", revision)
             putLong("process", processStartedAt)
             traffic?.let {

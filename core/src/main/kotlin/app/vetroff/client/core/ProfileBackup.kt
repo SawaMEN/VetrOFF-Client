@@ -69,10 +69,18 @@ object ProfileJson {
             if (strict) throw JSONException("Invalid or unsupported profile TLS")
             return null
         }
+        fun bandwidth(key: String): Int? {
+            val value = item.opt(key)
+            if (value == null || value == JSONObject.NULL) return null
+            if (protocol == Protocol.HYSTERIA && value is Int && value in 1..10000) return value
+            if (strict) throw JSONException("Invalid or unsupported Hysteria2 bandwidth")
+            return null
+        }
         Profile(item.getString("id"), item.getString("name"), protocol, item.getString("link"),
             item.optString("subscription"), item.optBoolean("removedFromSubscription"), mtu,
             dns("dns4Override", false), dns("dns6Override", true),
-            tls("tlsSni", HysteriaTls::validSni), tls("tlsPin", HysteriaTls::validPin))
+            tls("tlsSni", HysteriaTls::validSni), tls("tlsPin", HysteriaTls::validPin),
+            bandwidth("hysteriaUpMbps"), bandwidth("hysteriaDownMbps"))
     }
 
     fun readSubscriptions(items: JSONArray): List<Subscription> = read(items) { item ->
@@ -92,6 +100,7 @@ object ProfileJson {
             .put("mtuOverride", it.mtuOverride)
             .put("dns4Override", it.dns4Override).put("dns6Override", it.dns6Override)
             .put("tlsSni", it.tlsSni).put("tlsPin", it.tlsPin)
+            .put("hysteriaUpMbps", it.hysteriaUpMbps).put("hysteriaDownMbps", it.hysteriaDownMbps)
     })
 
     fun writeSubscriptions(items: List<Subscription>): JSONArray = JSONArray(items.map {

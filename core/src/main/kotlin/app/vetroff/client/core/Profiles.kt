@@ -15,6 +15,8 @@ data class Profile(
     val dns6Override: String? = null,
     val tlsSni: String? = null,
     val tlsPin: String? = null,
+    val hysteriaUpMbps: Int? = null,
+    val hysteriaDownMbps: Int? = null,
 ) {
     init {
         require(mtuOverride == null || mtuOverride in 1280..1500)
@@ -23,6 +25,8 @@ data class Profile(
         require(protocol != Protocol.NAIVE || (dns4Override == null && dns6Override == null))
         require(tlsSni == null || (protocol == Protocol.HYSTERIA && HysteriaTls.validSni(tlsSni)))
         require(tlsPin == null || (protocol == Protocol.HYSTERIA && HysteriaTls.validPin(tlsPin)))
+        require(hysteriaUpMbps == null || (protocol == Protocol.HYSTERIA && hysteriaUpMbps in 1..10000))
+        require(hysteriaDownMbps == null || (protocol == Protocol.HYSTERIA && hysteriaDownMbps in 1..10000))
     }
 
     fun effectiveDns(global4: String, global6: String): Pair<String, String> =
@@ -98,7 +102,9 @@ data class Profiles(
             dns4Override = original.dns4Override.takeUnless { protocol == Protocol.NAIVE },
             dns6Override = original.dns6Override.takeUnless { protocol == Protocol.NAIVE },
             tlsSni = original.tlsSni.takeIf { protocol == Protocol.HYSTERIA && link == original.link },
-            tlsPin = original.tlsPin.takeIf { protocol == Protocol.HYSTERIA && link == original.link })
+            tlsPin = original.tlsPin.takeIf { protocol == Protocol.HYSTERIA && link == original.link },
+            hysteriaUpMbps = original.hysteriaUpMbps.takeIf { protocol == Protocol.HYSTERIA },
+            hysteriaDownMbps = original.hysteriaDownMbps.takeIf { protocol == Protocol.HYSTERIA })
         return copy(entries = entries.map { if (it.id == edited.id) edited else it })
     }
 
@@ -152,7 +158,9 @@ data class Profiles(
                 dns4Override = if (it.protocol == Protocol.NAIVE) null else old?.dns4Override,
                 dns6Override = if (it.protocol == Protocol.NAIVE) null else old?.dns6Override,
                 tlsSni = if (it.protocol == Protocol.HYSTERIA) old?.tlsSni else null,
-                tlsPin = if (it.protocol == Protocol.HYSTERIA) old?.tlsPin else null)
+                tlsPin = if (it.protocol == Protocol.HYSTERIA) old?.tlsPin else null,
+                hysteriaUpMbps = if (it.protocol == Protocol.HYSTERIA) old?.hysteriaUpMbps else null,
+                hysteriaDownMbps = if (it.protocol == Protocol.HYSTERIA) old?.hysteriaDownMbps else null)
         }
         val active = previous.values.firstOrNull { it.id == activeProfileId }
         val kept = if (active != null && refreshed.none { it.id == active.id }) {

@@ -15,10 +15,14 @@ fun listServers(
     search: String,
     order: ServerOrder,
     results: Map<Profile, ServerProbeResult>,
+    protocolFilter: Protocol? = null,
 ): List<Profile> {
     val term = search.trim()
-    val matching = if (term.isEmpty()) profiles else profiles.filter {
-        it.name.contains(term, ignoreCase = true) || it.protocol.label.contains(term, ignoreCase = true)
+    val byProtocol = if (protocolFilter == null) profiles else profiles.filter { it.protocol == protocolFilter }
+    val matching = if (term.isEmpty()) byProtocol else byProtocol.filter {
+        it.name.contains(term, ignoreCase = true) ||
+            it.protocol.label.contains(term, ignoreCase = true) ||
+            (ServerRegionDetector.detect(it.name)?.code?.equals(term, ignoreCase = true) == true)
     }
     return when (order) {
         ServerOrder.DEFAULT -> matching

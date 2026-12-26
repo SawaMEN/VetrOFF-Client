@@ -5,9 +5,9 @@ root="$1"
 work="$2"
 output="$3"
 export GOTOOLCHAIN=local
-revision=b1d1f0e767653d2c70e2ff814a01264c7dedf1f4
+revision=1c3dd09548992194842f394e0155d26ae1847576
 source="$work/sudoku"
-git clone --quiet --depth=1 --branch v0.5.2-1 https://github.com/SUDOKU-ASCII/sudoku.git "$source"
+git clone --quiet --depth=1 --branch v0.5.2-2 https://github.com/SUDOKU-ASCII/sudoku.git "$source"
 test "$(git -C "$source" rev-parse HEAD)" = "$revision"
 git -C "$source" apply "$root/tools/sudoku/private-socks.patch"
 cp "$root/tools/sudoku/private_socks.go" "$source/internal/app/vetroff_private_socks.go"

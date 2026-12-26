@@ -7,12 +7,15 @@ import app.vetroff.client.core.ProxyConfig
 import app.vetroff.client.core.ProxyConfig.HOST
 import app.vetroff.client.core.ProxyConfig.USER
 import app.vetroff.client.core.ServerLatency
+import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
+import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
@@ -22,12 +25,14 @@ internal class SocksProcess private constructor(
     private val directory: Path,
     val port: Int,
     val password: String,
+    private val logTag: String,
 ) : AutoCloseable {
     private var child: Process? = null
+    private var logThread: Thread? = null
 
     val isAlive: Boolean get() = child?.isAlive == true
 
-    private fun launch(context: Context, profile: Profile): Process {
+    private fun launch(context: Context, profile: Profile, configOverride: String?, captureLogs: Boolean): Process {
         val configPath = directory.resolve("client.json")
         val binary = when (profile.protocol) {
             Protocol.NAIVE -> "libnaive.so"
@@ -42,21 +47,50 @@ internal class SocksProcess private constructor(
             else -> listOf(configPath.toString())
         }
 
-        Files.write(configPath, ProxyConfig.create(profile, port, password).toByteArray())
+        val configText = configOverride ?: ProxyConfig.create(profile, port, password)
+        Files.write(configPath, configText.toByteArray(StandardCharsets.UTF_8))
         val executable = File(context.applicationInfo.nativeLibraryDir, binary).absolutePath
-        val process = ProcessBuilder(listOf(executable) + args).directory(directory.toFile())
-            .redirectOutput(File("/dev/null")).redirectErrorStream(true)
-        process.environment().apply {
+        val builder = ProcessBuilder(listOf(executable) + args).directory(directory.toFile())
+            .redirectErrorStream(true)
+        if (!captureLogs) builder.redirectOutput(File("/dev/null"))
+        builder.environment().apply {
             put("HOME", directory.toString())
             put("TMPDIR", directory.toString())
             put("HYSTERIA_DISABLE_UPDATE_CHECK", "1")
             if (profile.protocol == Protocol.SUDOKU) {
                 put("VETROFF_SOCKS_PASSWORD", password)
-                put("SUDOKU_LOG_LEVEL", "error")
+                put("SUDOKU_LOG_LEVEL", "warn")
             }
             if (profile.protocol == Protocol.MIERU) put("MIERU_CONFIG_JSON_FILE", configPath.toString())
         }
-        return process.start()
+        val proc = builder.start()
+        if (captureLogs) startLogDrain(proc)
+        return proc
+    }
+
+    private fun startLogDrain(proc: Process) {
+        logThread = Thread({
+            runCatching {
+                BufferedReader(InputStreamReader(proc.inputStream, StandardCharsets.UTF_8)).use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        val clean = line.trim()
+                        if (clean.isEmpty()) continue
+                        val lower = clean.lowercase()
+                        val level = when {
+                            "error" in lower || "fatal" in lower || "fail" in lower || "panic" in lower -> TunnelLog.Level.ERROR
+                            "warn" in lower -> TunnelLog.Level.WARN
+                            "debug" in lower || "trace" in lower -> TunnelLog.Level.DEBUG
+                            else -> TunnelLog.Level.INFO
+                        }
+                        TunnelLog.add("$logTag: $clean", level, TunnelLog.Source.CORE)
+                    }
+                }
+            }
+        }, "vetroff-core-log-$logTag").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     private fun waitForListener(child: Process, port: Int, password: String, cancelled: () -> Boolean) {
@@ -96,19 +130,32 @@ internal class SocksProcess private constructor(
                     if (it.isAlive) throw IOException("Interrupted while stopping protocol client")
                 }
             }
+            logThread?.interrupt()
         } finally {
             directory.toFile().deleteRecursively()
         }
     }
 
     companion object {
-        fun start(context: Context, profile: Profile, onStarted: (Process) -> Unit = {},
-                  cancelled: () -> Boolean): SocksProcess {
+        fun start(
+            context: Context,
+            profile: Profile,
+            onStarted: (Process) -> Unit = {},
+            captureLogs: Boolean = false,
+            configBuilder: ((port: Int, password: String) -> String)? = null,
+            cancelled: () -> Boolean,
+        ): SocksProcess {
             val port = ServerSocket(0, 1, InetAddress.getByName(HOST)).use { it.localPort }
-            val process = SocksProcess(Files.createTempDirectory(context.cacheDir.toPath(), "socks-"),
-                port, UUID.randomUUID().toString())
+            val password = UUID.randomUUID().toString()
+            val process = SocksProcess(
+                Files.createTempDirectory(context.cacheDir.toPath(), "socks-"),
+                port,
+                password,
+                profile.protocol.label,
+            )
             try {
-                val child = process.launch(context, profile)
+                val configOverride = configBuilder?.invoke(port, password)
+                val child = process.launch(context, profile, configOverride, captureLogs)
                 process.child = child
                 onStarted(child)
                 child.outputStream.close()
