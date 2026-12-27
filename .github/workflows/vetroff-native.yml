@@ -39,7 +39,7 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-28" "ndk;30.0.16248370" "emulator" "platform-tools" "system-images;android-30;google_apis;x86_64"
       - name: Build the same JNI library and SDK tests for x86_64
         run: bash tools/build-vetroff.sh "$RUNNER_TEMP" x86_64
-      - name: Check H2 CONNECT profiles on an isolated Android 11 emulator
+      - name: Check H2, H3 and VAT profiles on an isolated Android 11 emulator
         timeout-minutes: 8
         run: |
           set -euo pipefail
@@ -60,4 +60,4 @@ jobs:
           cd "$RUNNER_TEMP/native/package"
           unzip -qj vetroff-mozilla-x86_64.aar "jni/x86_64/*.so"
           adb push ./*.so sdk.test /data/local/tmp/
-          adb shell 'cd /data/local/tmp && chmod 700 sdk.test && LD_LIBRARY_PATH=$PWD TMPDIR=$PWD ./sdk.test -test.run "^(TestPanelH2Links|TestPanelH2Transfer|TestProbeRejectsMalformedLink)$" -test.v -test.timeout=90s'
+          adb shell 'cd /data/local/tmp && chmod 700 sdk.test && LD_LIBRARY_PATH=$PWD TMPDIR=$PWD ./sdk.test -test.run "^(TestPanelH2Links|TestPanelTransfer|TestProbeRejectsMalformedLink)$" -test.v -test.timeout=90s'

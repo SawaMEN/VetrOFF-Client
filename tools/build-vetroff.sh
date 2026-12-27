@@ -3,7 +3,10 @@
 # original link, including the browser profile and certificate constraints.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-stage="$1"
+stage="$(cd "$1" && pwd -P)"
+# git apply in the archived native/src tree must not discover the APK
+# repository above build/. Otherwise Git silently skips all Neqo hunks.
+export GIT_CEILING_DIRECTORIES="$stage${GIT_CEILING_DIRECTORIES:+:$GIT_CEILING_DIRECTORIES}"
 arch="${2:-arm64}"
 source_dir="$stage/VetroffProxy"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
@@ -22,6 +25,9 @@ driver = Path(sys.argv[1]).read_text()
 for old, new in [
     ('cd "$(dirname "$0")/.."', 'cd "$VETROFF_SOURCE"'),
     ('tags=nss,neqo,mozilla', 'tags=nss,neqo'),
+    ('git apply rust/candidates/neqo-0.37.0/bridge-compatibility.patch',
+     'git apply rust/candidates/neqo-0.37.0/bridge-compatibility.patch\n'
+     """grep -Fxq 'const Version = "0.37.0"' internal/neqo/api.go"""),
     ('cd "$src"', 'cd "$src"\ncp "$VETROFF_PROBE"/*.go android/sdk/'),
 ]:
     if driver.count(old) != 1:
