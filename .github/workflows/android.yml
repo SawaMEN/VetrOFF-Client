@@ -25,6 +25,7 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
+      - uses: gradle/actions/setup-gradle@v4
       - name: Install Android SDK packages
         run: |
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
@@ -60,7 +61,7 @@ jobs:
         run: |
           set -euo pipefail
           (cd release && sha256sum -c SHA256SUMS)
-          version="$(python3 -c 'import xml.etree.ElementTree as E; print(E.parse("android/app/src/main/AndroidManifest.xml").getroot().attrib["{http://schemas.android.com/apk/res/android}versionName"])')"
+          version="$(awk -F= '/^versionName=/{print $2}' version.properties)"
           short_sha="${GITHUB_SHA:0:7}"
           title="VetrOFF Client v${version} (dev · ${short_sha})"
           notes="Автоматическая dev-сборка Android ARM64 (debug-подпись) из ветки \`main\` (${short_sha}).\n\nЯдра: VetroffProxy, NaiveProxy, Sudoku, Hysteria2, Mieru (все встроены в APK, версии закреплены в \`cores.lock.json\`).\n\nОтчёт о размере APK и исходники адаптера Sudoku доступны в артефактах сборки GitHub Actions."

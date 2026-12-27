@@ -1,0 +1,13 @@
+-keep class com.vetroff.androidtun.** { *; }
+-keep class go.** { *; }
+-keep class hev.htproxy.** { *; }
+-keep class app.vetroff.client.TunnelService { *; }
+-keep class app.vetroff.client.TunnelConfigProvider { *; }
+-keep class app.vetroff.client.TunnelStateProvider { *; }
+-keep class app.vetroff.client.VpnTileService { *; }
+-keep class app.vetroff.client.SubscriptionRefreshJob { *; }
+-keep class app.vetroff.client.QuickVpnActivity { *; }
+-keep class app.vetroff.client.QrScannerActivity { *; }
+-keep class app.vetroff.client.MainActivity { *; }
+-dontwarn go.**
+-dontwarn org.json.**
