@@ -40,11 +40,10 @@ def fetch(asset, destination):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--all", action="store_true", help="Also verify assets reserved for future integrations")
     args = parser.parse_args()
     args.destination.mkdir(parents=True, exist_ok=True)
     locked = json.loads((ROOT / "cores.lock.json").read_text())
-    assets = [entry for name, entry in locked.items() if name != "VetroffProxy"] if args.all else []
+    assets = [entry for name, entry in locked.items() if name != "VetroffProxy"]
     with ThreadPoolExecutor() as pool:
         list(pool.map(lambda asset: fetch(asset, args.destination), assets))
 

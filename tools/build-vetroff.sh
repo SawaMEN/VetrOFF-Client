@@ -4,6 +4,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 stage="$1"
+arch="${2:-arm64}"
 source_dir="$stage/VetroffProxy"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
 revision="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["VetroffProxy"]["commit"])' "$root/cores.lock.json")"
@@ -33,5 +34,5 @@ mkdir "$stage/portable"
 git -C "$source_dir" archive HEAD | tar -xf - -C "$stage/portable"
 cp "$VETROFF_PROBE"/*.go "$stage/portable/android/sdk/"
 (cd "$stage/portable" && go test -mod=readonly ./android/sdk -run '^(TestPanelH2Links|TestProbeRejectsMalformedLink)$' -v)
-bash "$stage/native-build.sh" "$stage/native" arm64
+bash "$stage/native-build.sh" "$stage/native" "$arch"
 (cd "$stage/native/package" && sha256sum -c SHA256SUMS)

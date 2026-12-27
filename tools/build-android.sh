@@ -15,8 +15,8 @@ trap 'rm -rf "$stage"' EXIT
 # 1. Build and test pure JVM core module
 bash "$root/tools/build-core.sh" "$out/vetroff-core.jar"
 
-# 2. Fetch and verify all 5 official protocol cores
-python3 "$root/tools/fetch-cores.py" "$out/cores" --all
+# 2. Fetch pinned assets and build VetroffProxy from the pinned source
+python3 "$root/tools/fetch-cores.py" "$out/cores"
 asset_name() {
     python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]]["asset"])' \
         "$root/cores.lock.json" "$1"
@@ -35,6 +35,7 @@ bash "$root/tools/build-vetroff.sh" "$stage"
 native="$stage/native/package"
 cp "$native/vetroff-mozilla-arm64.aar" "$libs_dir/"
 cp "$native/LICENSE" "$licenses_dir/VetroffProxy.txt"
+cp "$native/THIRD_PARTY_NOTICES.txt" "$licenses_dir/VetroffProxy-NOTICES.txt"
 mkdir "$licenses_dir/vetroff"
 cp -R "$native/licenses" "$native/THIRD_PARTY_NOTICES.txt" "$native/rust-dependencies.json" "$licenses_dir/vetroff/"
 
