@@ -8,11 +8,10 @@ import app.vetroff.client.core.Protocol
 import app.vetroff.client.core.ProxyConfig
 import app.vetroff.client.core.ServerLatency
 import app.vetroff.client.core.ServerProbeResult
-import java.io.File
+import com.vetroff.androidsdk.Androidsdk
 import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
-import java.util.concurrent.TimeUnit
 
 /** Results and lifecycle methods are confined to the Android UI thread. */
 internal class ServerProbeController(
@@ -118,18 +117,7 @@ internal class ServerProbeController(
             ServerLatency.measure(it.port, ProxyConfig.USER, it.password)
         }
 
-    private fun measureVetroff(profile: Profile): Long {
-        val binary = File(context.applicationInfo.nativeLibraryDir, "libvetroff_probe.so")
-        val child = ProcessBuilder(listOf(binary.absolutePath) + ServerLatency.probeUrls)
-            .redirectError(File("/dev/null")).start()
-        try {
-            child.outputStream.use { it.write(profile.link.toByteArray(Charsets.UTF_8)) }
-            if (!child.waitFor(16, TimeUnit.SECONDS) || child.exitValue() != 0) throw IOException("Probe failed")
-            return child.inputStream.bufferedReader().use { it.readLine()?.toLongOrNull() }
-                ?.takeIf { it in 1..9000 } ?: throw IOException("Probe returned an invalid duration")
-        } finally {
-            if (child.isAlive) child.destroyForcibly()
-            child.inputStream.close()
-        }
-    }
+    private fun measureVetroff(profile: Profile): Long =
+        Androidsdk.probeLatency(profile.link)
+            .takeIf { it in 1..9000 } ?: throw IOException("Probe returned an invalid duration")
 }

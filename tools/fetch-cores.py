@@ -44,7 +44,7 @@ def main():
     args = parser.parse_args()
     args.destination.mkdir(parents=True, exist_ok=True)
     locked = json.loads((ROOT / "cores.lock.json").read_text())
-    assets = locked.values() if args.all else [locked["VetroffProxy"]]
+    assets = [entry for name, entry in locked.items() if name != "VetroffProxy"] if args.all else []
     with ThreadPoolExecutor() as pool:
         list(pool.map(lambda asset: fetch(asset, args.destination), assets))
 
