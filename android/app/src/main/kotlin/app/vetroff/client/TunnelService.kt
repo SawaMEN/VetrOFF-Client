@@ -22,6 +22,7 @@ import app.vetroff.client.core.RecoveryPolicy
 import app.vetroff.client.core.TrafficCounters
 import app.vetroff.client.core.TrafficSample
 import app.vetroff.client.core.VetroffTraffic
+import com.vetroff.androidsdk.Androidsdk
 import com.vetroff.androidtun.Androidtun
 import com.vetroff.androidtun.Session
 import java.util.concurrent.Future
@@ -186,6 +187,14 @@ class TunnelService : VpnService() {
             if (prepare(this) != null) {
                 failTunnel("Нет разрешения Android на запуск VPN")
                 return
+            }
+            if (profile.protocol == Protocol.VETROFF) {
+                try {
+                    Androidsdk.validateLink(profile.link)
+                } catch (_: Exception) {
+                    failTunnel("VetroffProxy не принял профиль. Проверьте ссылку и параметры TLS.")
+                    return
+                }
             }
             val startedAt = SystemClock.elapsedRealtime()
             val settings = request.settings

@@ -15,8 +15,8 @@ trap 'rm -rf "$stage"' EXIT
 # 1. Build and test pure JVM core module
 bash "$root/tools/build-core.sh" "$out/vetroff-core.jar"
 
-# 2. Fetch and verify all 5 official protocol cores
-python3 "$root/tools/fetch-cores.py" "$out/cores" --all
+# 2. Fetch pinned assets and build VetroffProxy from the pinned source
+python3 "$root/tools/fetch-cores.py" "$out/cores"
 asset_name() {
     python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]]["asset"])' \
         "$root/cores.lock.json" "$1"
@@ -31,23 +31,25 @@ mkdir -p "$libs_dir" "$jni_dir" "$licenses_dir"
 
 cp "$out/vetroff-core.jar" "$libs_dir/vetroff-core.jar"
 
-vetroff_zip="$out/cores/$(asset_name VetroffProxy)"
-unzip -p "$vetroff_zip" vetroff-tun.aar > "$libs_dir/vetroff-tun.aar"
-unzip -p "$vetroff_zip" LICENSE > "$licenses_dir/VetroffProxy.txt"
-unzip -p "$vetroff_zip" gVisor-LICENSE > "$licenses_dir/gVisor.txt"
+bash "$root/tools/build-vetroff.sh" "$stage"
+native="$stage/native/package"
+cp "$native/vetroff-mozilla-arm64.aar" "$libs_dir/"
+cp "$native/LICENSE" "$licenses_dir/VetroffProxy.txt"
+cp "$native/THIRD_PARTY_NOTICES.txt" "$licenses_dir/VetroffProxy-NOTICES.txt"
+mkdir "$licenses_dir/vetroff"
+cp -R "$native/licenses" "$native/THIRD_PARTY_NOTICES.txt" "$native/rust-dependencies.json" "$licenses_dir/vetroff/"
 
 unzip -p "$out/cores/$(asset_name NaiveProxy)" lib/arm64-v8a/libnaive.so > "$jni_dir/libnaive.so"
 cp "$out/cores/$(asset_name Hysteria2)" "$jni_dir/libhysteria.so"
 tar -xOzf "$out/cores/$(asset_name Mieru)" mieru > "$jni_dir/libmieru.so"
 
-# 3. Build native hev-socks5-tunnel bridge, Sudoku adapter, and Vetroff probe
+# 3. Build native hev-socks5-tunnel bridge, and Sudoku adapter
 bash "$root/tools/build-bridge.sh" "$ndk" "$out"
 cp "$out/hev-libs/arm64-v8a/libhev-socks5-tunnel.so" "$jni_dir/"
 
 android_clang=("$ndk"/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android29-clang)
 test -x "${android_clang[0]}"
 CC="${android_clang[0]}" bash "$root/tools/build-sudoku.sh" "$root" "$stage" "$jni_dir/libvetroff_sudoku_adapter.so"
-CC="${android_clang[0]}" bash "$root/tools/build-vetroff-probe.sh" "$root" "$stage" "$jni_dir/libvetroff_probe.so"
 
 # 4. Stage licenses & pinned core manifest
 cp "$stage/sudoku/LICENSE" "$licenses_dir/Sudoku.txt"
@@ -76,6 +78,15 @@ test -f "$built_apk"
 cp "$built_apk" "$stage/$apk"
 "$build_tools/apksigner" verify --print-certs "$stage/$apk"
 "$build_tools/zipalign" -c -P 16 4 "$stage/$apk"
+# Confirm Gradle packaged the complete native dependency set.
+python3 - "$native/vetroff-mozilla-arm64.aar" "$stage/$apk" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as aar, zipfile.ZipFile(sys.argv[2]) as apk:
+    expected = {p.replace("jni/", "lib/", 1) for p in aar.namelist() if p.endswith(".so")}
+    missing = expected.difference(apk.namelist())
+    if missing or "lib/arm64-v8a/libgojni.so" not in expected:
+        raise SystemExit(f"Incomplete VetroffProxy JNI package: {sorted(missing)}")
+PY
 python3 "$root/tools/apk-size-report.py" "$stage/$apk" > "$out/apk-size-report.json"
 mv "$stage/$apk" "$out/$apk"
 tar -czf "$out/sudoku-v0.5.2-2-android-source.tar.gz" --exclude=.git -C "$stage" sudoku

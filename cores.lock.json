@@ -1,11 +1,9 @@
 {
   "VetroffProxy": {
     "repository": "SawaMEN/VetroffProxy",
-    "tag": "v0.1.6",
-    "release": "https://github.com/SawaMEN/VetroffProxy/releases/tag/v0.1.6",
-    "asset": "vetroff_0.1.6_tun_android_arm64.zip",
-    "url": "https://github.com/SawaMEN/VetroffProxy/releases/download/v0.1.6/vetroff_0.1.6_tun_android_arm64.zip",
-    "sha256": "4ed644d2b72c6610a957c1d74f8932caf6ba0e22c00a7f70287f936a35e2afc9"
+    "tag": "v0.1.7",
+    "release": "https://github.com/SawaMEN/VetroffProxy/releases/tag/v0.1.7",
+    "commit": "37d34a5ef393eca7919fbe574cd317268c555efc"
   },
   "NaiveProxy": {
     "repository": "klzgrad/naiveproxy",

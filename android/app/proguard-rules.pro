@@ -1,3 +1,4 @@
+-keep class com.vetroff.androidsdk.** { *; }
 -keep class com.vetroff.androidtun.** { *; }
 -keep class go.** { *; }
 -keep class hev.htproxy.** { *; }

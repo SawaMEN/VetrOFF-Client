@@ -1,26 +1,20 @@
-package main
+package androidsdk
 
 import (
 	"context"
-	"fmt"
-	"io"
+	"errors"
 	"net/http"
-	"os"
-	"strings"
 	"time"
 
 	vetroff "github.com/SawaMEN/VetroffProxy"
 )
 
-func probe(urls []string) error {
-	const maxLink = 64 * 1024
-	data, err := io.ReadAll(io.LimitReader(os.Stdin, maxLink+1))
-	if err != nil || len(data) > maxLink {
-		return fmt.Errorf("invalid input")
-	}
-	c, err := vetroff.NewClientFromLink(strings.TrimSpace(string(data)))
+// ProbeLatency returns the first successful HTTPS 204 latency in milliseconds.
+// Errors crossing the JNI boundary never contain link or network details.
+func ProbeLatency(link string) (int64, error) {
+	c, err := vetroff.NewClientFromLink(link)
 	if err != nil {
-		return err
+		return 0, errors.New("invalid or unsupported VetroffProxy profile")
 	}
 	defer c.Close()
 	transport := &http.Transport{DialContext: c.DialContext, DisableKeepAlives: true}
@@ -31,13 +25,12 @@ func probe(urls []string) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	for _, url := range urls {
+	for _, url := range []string{"https://www.gstatic.com/generate_204", "https://cp.cloudflare.com/generate_204"} {
 		if millis, err := measure(client, url, 6*time.Second); err == nil {
-			fmt.Println(millis)
-			return nil
+			return millis, nil
 		}
 	}
-	return fmt.Errorf("HTTPS probe did not receive an expected response")
+	return 0, errors.New("HTTPS probe did not receive an expected response")
 }
 
 func measure(client *http.Client, url string, timeout time.Duration) (int64, error) {
@@ -54,13 +47,7 @@ func measure(client *http.Client, url string, timeout time.Duration) (int64, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNoContent {
-		return 0, fmt.Errorf("invalid response")
+		return 0, errors.New("invalid response")
 	}
 	return max(1, time.Since(started).Milliseconds()), nil
-}
-
-func main() {
-	if probe(os.Args[1:]) != nil {
-		os.Exit(1)
-	}
 }
