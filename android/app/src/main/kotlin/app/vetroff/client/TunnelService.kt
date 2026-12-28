@@ -247,7 +247,15 @@ class TunnelService : VpnService() {
             tun = descriptor
             if (closing) return
             if (profile.protocol == Protocol.VETROFF) {
-                session = Androidtun.start(profile.link, descriptor.fd, settings.mtu, settings.dns4, settings.dns6, settings.vetroffTcpOnly)
+                session = Androidtun.startProtected(
+                    profile.link,
+                    descriptor.fd,
+                    settings.mtu,
+                    settings.dns4,
+                    settings.dns6,
+                    settings.vetroffTcpOnly,
+                    com.vetroff.androidtun.SocketProtector { fd -> protect(fd) },
+                )
                 if (request.lanConfig.enabled) {
                     TunnelLog.add("Раздача по LAN недоступна для VetroffProxy (прямой TUN AAR)", TunnelLog.Level.WARN, TunnelLog.Source.LAN)
                 }

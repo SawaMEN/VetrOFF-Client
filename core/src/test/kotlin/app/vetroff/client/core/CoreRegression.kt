@@ -204,14 +204,180 @@ fun main() {
     check(ServerRegionDetector.detect("Local Server") == null)
 
     // ProfileForm tests
-    val hy2Parsed = checkNotNull(ProfileForm.parseHysteria("hysteria2://myauth@hy.example.com:8443?sni=sni.example.com&obfs=salamander&obfs-password=op&insecure=1#MyHy2"))
-    check(hy2Parsed.host == "hy.example.com" && hy2Parsed.port == 8443 && hy2Parsed.auth == "myauth" && hy2Parsed.sni == "sni.example.com" && hy2Parsed.insecure)
+    val hy2Parsed = checkNotNull(ProfileForm.parseHysteria("hysteria2://myauth@hy.example.com:8443?sni=sni.example.com&obfs=gecko&obfs-password=op&ech=QUJDRA&mport=20000-50000&insecure=1#MyHy2"))
+    check(hy2Parsed.host == "hy.example.com" && hy2Parsed.port == 8443 && hy2Parsed.auth == "myauth" && hy2Parsed.sni == "sni.example.com" && hy2Parsed.obfs == "gecko" && hy2Parsed.ech == "QUJDRA" && hy2Parsed.mport == "20000-50000" && hy2Parsed.insecure)
     val hy2Built = ProfileForm.buildHysteria(hy2Parsed, "MyHy2")
-    check(Protocol.HYSTERIA.accepts(hy2Built))
+    check(Protocol.HYSTERIA.accepts(hy2Built) && "mport=20000-50000" in hy2Built && "ech=QUJDRA" in hy2Built)
+    val hy2AuthHop = checkNotNull(ProfileForm.parseHysteria("hy2://pass@hop.example.com:20000-50000?sni=hop.example.com"))
+    check(hy2AuthHop.host == "hop.example.com" && hy2AuthHop.port == 20000 && hy2AuthHop.mport == "20000-50000")
     val naiveParsed = checkNotNull(ProfileForm.parseNaive("naive+https://u:p@naive.example.com:443#N"))
     check(naiveParsed.scheme == "naive+https" && naiveParsed.username == "u" && naiveParsed.password == "p")
     check(Protocol.NAIVE.accepts(ProfileForm.buildNaive(naiveParsed, "N")))
     check(ProfileForm.endpointSummary(sudokuExit)?.startsWith("exit.example.com:8443") == true)
+
+    // Latest protocol settings (Hysteria2 v2.14.1, NaiveProxy v154, Sudoku v0.5.2-2, Mieru v3.41.0, VetroffProxy v0.1.7)
+    val hy2Advanced = hy2Entry.copy(
+        link = "hysteria2://pass@entry.example.com:443?sni=entry.example.com&mport=20000-50000",
+        hysteriaFastOpen = true,
+        hysteriaLazy = true,
+        hysteriaHopIntervalSec = 30,
+        hysteriaDisablePmtud = true,
+        hysteriaCongestion = "bbr",
+        hysteriaBbrProfile = "aggressive",
+        hysteriaDisableChromeParrot = true,
+        hysteriaDisableLossComp = true,
+    )
+    val hy2AdvJson = org.json.JSONObject(ProxyConfig.create(hy2Advanced, 12346, "pw"))
+    check(hy2AdvJson.getString("server") == "hysteria2://pass@entry.example.com:20000-50000?sni=entry.example.com")
+    check(hy2AdvJson.getBoolean("fastOpen"))
+    check(hy2AdvJson.getBoolean("lazy"))
+    check(hy2AdvJson.getJSONObject("transport").getJSONObject("udp").getString("hopInterval") == "30s")
+    check(hy2AdvJson.getJSONObject("quic").getBoolean("disablePathMTUDiscovery"))
+    check(hy2AdvJson.getJSONObject("quic").getBoolean("disableChromeParrot"))
+    check(hy2AdvJson.getJSONObject("bandwidth").getBoolean("disableLossCompensation"))
+    check(hy2AdvJson.getJSONObject("congestion").getString("type") == "bbr")
+    check(hy2AdvJson.getJSONObject("congestion").getString("bbrProfile") == "aggressive")
+    check(ProfileBackup.decode(ProfileBackup.encode(Profiles(listOf(hy2Advanced), hy2Advanced.id)).toString(Charsets.UTF_8)).selected == hy2Advanced)
+    check(runCatching { hy2Entry.copy(hysteriaHopIntervalSec = 2) }.isFailure)
+    check(runCatching { hy2Entry.copy(hysteriaCongestion = "cubic") }.isFailure)
+
+    val naiveAdvanced = two.copy(
+        naiveConcurrency = 3,
+        naiveNoPostQuantum = true,
+        naiveExtraHeaders = "X-Test: one\nX-Second: two",
+        naiveHostResolverRules = "MAP example.com 198.51.100.1",
+        naiveTunnelTimeoutSec = 900,
+        naiveIdleTimeoutSec = 420,
+    )
+    val naiveAdvJson = org.json.JSONObject(ProxyConfig.create(naiveAdvanced, 12347, "pw"))
+    check(naiveAdvJson.getInt("insecure-concurrency") == 3)
+    check(naiveAdvJson.getBoolean("no-post-quantum"))
+    check(naiveAdvJson.getString("extra-headers") == "X-Test: one\r\nX-Second: two")
+    check(naiveAdvJson.getString("host-resolver-rules") == "MAP example.com 198.51.100.1")
+    check(naiveAdvJson.getInt("tunnel-timeout") == 900)
+    check(naiveAdvJson.getInt("idle-timeout") == 420)
+    val naiveRestored = ProfileBackup.decode(ProfileBackup.encode(Profiles(listOf(naiveAdvanced), naiveAdvanced.id)).toString(Charsets.UTF_8)).selected!!
+    check(naiveRestored.naiveConcurrency == 3 && naiveRestored.naiveNoPostQuantum && naiveRestored.naiveExtraHeaders == "X-Test: one\r\nX-Second: two" &&
+        naiveRestored.naiveHostResolverRules == "MAP example.com 198.51.100.1" && naiveRestored.naiveTunnelTimeoutSec == 900 && naiveRestored.naiveIdleTimeoutSec == 420)
+    check(runCatching { two.copy(naiveConcurrency = 5) }.isFailure)
+    check(runCatching { two.copy(naiveExtraHeaders = "BadHeaderWithoutColon") }.isFailure)
+    check(runCatching { two.copy(naiveTunnelTimeoutSec = 10) }.isFailure)
+
+    val sudokuBuilt = ProfileForm.buildSudoku(
+        ProfileForm.SudokuFields(
+            host = "sudoku.example.com",
+            port = 8443,
+            key = "0123456789abcdef",
+            aead = "aes-128-gcm",
+            ascii = "up_ascii_down_entropy",
+            packedDownlink = true,
+            httpMaskMode = "ws",
+            httpMaskTls = true,
+            httpMaskHost = "cdn.example.com",
+            httpMaskMux = "on",
+            httpMaskPath = "api",
+            customTable = "xpxvvpvv",
+            customTables = listOf("xpxvvpvv", "vpxvpvxv"),
+        ),
+        "Sudoku WS",
+    )
+    check(Protocol.SUDOKU.accepts(sudokuBuilt))
+    val sudokuParsed = checkNotNull(ProfileForm.parseSudoku(sudokuBuilt))
+    check(sudokuParsed.host == "sudoku.example.com" && sudokuParsed.aead == "aes-128-gcm" && sudokuParsed.packedDownlink &&
+        sudokuParsed.httpMaskMode == "ws" && sudokuParsed.httpMaskTls && sudokuParsed.httpMaskMux == "on" &&
+        sudokuParsed.httpMaskPath == "api" && sudokuParsed.customTable == "xpxvvpvv" && sudokuParsed.customTables == listOf("xpxvvpvv", "vpxvpvxv"))
+
+    val mieruBuilt = ProfileForm.buildMieru(
+        ProfileForm.MieruFields(
+            profileName = "prod",
+            host = "mieru.example.com",
+            isDomain = true,
+            portRange = "2012-2022",
+            transport = "TCP",
+            username = "alice",
+            password = "secret",
+            mtu = 1380,
+            multiplexing = "MULTIPLEXING_HIGH",
+            handshakeMode = "HANDSHAKE_NO_WAIT",
+            tcpFragment = true,
+            tcpFragmentTarget = "TCP_FRAGMENT_TARGET_FIRST_WRITE",
+            lowEntropyMode = "LOW_ENTROPY_MODE_32",
+            nonceType = "NONCE_TYPE_PRINTABLE",
+        )
+    )
+    check(Protocol.MIERU.accepts(mieruBuilt))
+    val mieruParsed = checkNotNull(ProfileForm.parseMieru(mieruBuilt))
+    check(mieruParsed.host == "mieru.example.com" && mieruParsed.isDomain && mieruParsed.portRange == "2012-2022" &&
+        mieruParsed.multiplexing == "MULTIPLEXING_HIGH" && mieruParsed.handshakeMode == "HANDSHAKE_NO_WAIT" &&
+        mieruParsed.tcpFragment && mieruParsed.tcpFragmentTarget == "TCP_FRAGMENT_TARGET_FIRST_WRITE" &&
+        mieruParsed.lowEntropyMode == "LOW_ENTROPY_MODE_32" && mieruParsed.nonceType == "NONCE_TYPE_PRINTABLE")
+    val mieruOverridden = mieruExit.copy(
+        mieruMultiplexing = "MULTIPLEXING_HIGH",
+        mieruHandshakeMode = "HANDSHAKE_NO_WAIT",
+        mieruTcpFragment = true,
+        mieruTcpFragmentTarget = "TCP_FRAGMENT_TARGET_FIRST_WRITE",
+        mieruLowEntropyMode = "LOW_ENTROPY_MODE_48",
+        mieruNonceType = "NONCE_TYPE_PRINTABLE_SUBSET",
+    )
+    val mieruCfg = org.json.JSONObject(ProxyConfig.create(mieruOverridden, 12348, "pw"))
+    check(mieruCfg.getJSONObject("advancedSettings").getBoolean("noCheckUpdate"))
+    val mieruActive = mieruCfg.getJSONArray("profiles").getJSONObject(0)
+    check(mieruActive.getJSONObject("multiplexing").getString("level") == "MULTIPLEXING_HIGH")
+    check(mieruActive.getString("handshakeMode") == "HANDSHAKE_NO_WAIT")
+    val mieruPattern = mieruActive.getJSONObject("trafficPattern")
+    check(mieruPattern.getJSONObject("tcpFragment").getBoolean("enable"))
+    check(mieruPattern.getJSONObject("tcpFragment").getString("target") == "TCP_FRAGMENT_TARGET_FIRST_WRITE")
+    check(mieruPattern.getJSONObject("lowEntropy").getString("mode") == "LOW_ENTROPY_MODE_48")
+    check(mieruPattern.getJSONObject("nonce").getString("type") == "NONCE_TYPE_PRINTABLE_SUBSET")
+    check(ProfileBackup.decode(ProfileBackup.encode(Profiles(listOf(mieruOverridden), mieruOverridden.id)).toString(Charsets.UTF_8)).selected == mieruOverridden)
+
+    val vetroffVatLink = ProfileForm.buildVetroff(
+        ProfileForm.VetroffFields(
+            servers = listOf("https://vpn.example.com:8443"),
+            username = "alice",
+            password = "secret",
+            transport = "vat",
+            bond = true,
+            discover = true,
+        )
+    )
+    check(Protocol.VETROFF.accepts(vetroffVatLink))
+    val vetroffVatParsed = checkNotNull(ProfileForm.parseVetroff(vetroffVatLink))
+    check(vetroffVatParsed.servers == listOf("https://vpn.example.com:8443") && vetroffVatParsed.transport == "vat" && vetroffVatParsed.bond && vetroffVatParsed.discover)
+    val vetroffVatSummary = checkNotNull(ProfileForm.inspectVetroff(vetroffVatLink))
+    check(vetroffVatSummary.endpoint == "vpn.example.com:8443" && vetroffVatSummary.transport == "vat" && "VAT H3↔H2" in vetroffVatSummary.flags && "Bond" in vetroffVatSummary.flags && "Discover" in vetroffVatSummary.flags)
+
+    val vetroffBondLink = ProfileForm.buildVetroff(
+        ProfileForm.VetroffFields(
+            servers = listOf("https://a.example.com:443", "https://b.example.com:443"),
+            username = "alice",
+            password = "secret",
+            transport = "h3-connect",
+            bond = true,
+            bondUdp = true,
+            h3Fallback = "h2",
+            padding = true,
+            adaptivePadding = true,
+            trafficShaping = true,
+        )
+    )
+    val vetroffBondSummary = checkNotNull(ProfileForm.inspectVetroff(vetroffBondLink))
+    check(vetroffBondSummary.endpoint == "a.example.com:443 (+1)" && "Bond UDP" in vetroffBondSummary.flags && "Adaptive Padding" in vetroffBondSummary.flags && "H3→h2" in vetroffBondSummary.flags && "Traffic Shaping" in vetroffBondSummary.flags)
+
+    val vetroffFirefoxLink = ProfileForm.buildVetroff(
+        ProfileForm.VetroffFields(
+            servers = listOf("https://edge.example.org:49109"),
+            username = "fixture",
+            password = "secret",
+            transport = "h2-connect",
+            browserProfile = "firefox-162",
+            sni = "web.example.org",
+        )
+    )
+    val vetroffFirefoxParsed = checkNotNull(ProfileForm.parseVetroff(vetroffFirefoxLink))
+    check(vetroffFirefoxParsed.version == 2 && vetroffFirefoxParsed.security == "tls" && vetroffFirefoxParsed.browserProfile == "firefox-162")
+    val vetroffFirefoxSummary = checkNotNull(ProfileForm.inspectVetroff(vetroffFirefoxLink))
+    check("v2" in vetroffFirefoxSummary.flags && "Profile:firefox-162" in vetroffFirefoxSummary.flags && "SNI web.example.org" in vetroffFirefoxSummary.flags)
 
     // SettingsTransfer tests
     val settingsSnap = AppSettingsSnapshot(theme = 3, accent = "BLUE", language = "EN", mtu = 1420,

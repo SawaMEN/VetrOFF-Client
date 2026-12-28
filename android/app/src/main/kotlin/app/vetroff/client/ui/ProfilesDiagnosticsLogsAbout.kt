@@ -32,6 +32,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -62,6 +63,7 @@ import app.vetroff.client.core.Profile
 import app.vetroff.client.core.ProfileForm
 import app.vetroff.client.core.ProfileTransfer
 import app.vetroff.client.core.Protocol
+import app.vetroff.client.core.ProtocolOptions
 import app.vetroff.client.core.ReleaseChannel
 import app.vetroff.client.core.ServerProbeResult
 import app.vetroff.client.core.ServerRegionDetector
@@ -229,6 +231,9 @@ internal fun ProfileDetailsScreen(
     var dnsDialog by remember { mutableStateOf(false) }
     var tlsDialog by remember { mutableStateOf(false) }
     var bwDialog by remember { mutableStateOf(false) }
+    var hy2OptsDialog by remember { mutableStateOf(false) }
+    var naiveOptsDialog by remember { mutableStateOf(false) }
+    var mieruOptsDialog by remember { mutableStateOf(false) }
     var deleteDialog by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
@@ -307,6 +312,118 @@ internal fun ProfileDetailsScreen(
                             enabled = state.editable && !profile.removedFromSubscription,
                             onClick = { bwDialog = true },
                         )
+                        HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        val hy2Summary = buildList {
+                            if (profile.hysteriaFastOpen) add("FastOpen")
+                            if (profile.hysteriaLazy) add("Lazy")
+                            profile.hysteriaCongestion?.let { c ->
+                                val bp = profile.hysteriaBbrProfile?.takeIf { c == "bbr" }?.let { ":$it" }.orEmpty()
+                                add("${c.uppercase()}$bp")
+                            } ?: profile.hysteriaBbrProfile?.let { add("BBR:$it") }
+                            profile.hysteriaHopIntervalSec?.let { add("Hop ${it}s") }
+                            if (profile.hysteriaDisablePmtud) add("No PMTUD")
+                            if (profile.hysteriaDisableChromeParrot) add("No Parrot")
+                            if (profile.hysteriaDisableLossComp) add("No LossComp")
+                        }.joinToString(" · ").ifEmpty { if (ru) "По умолчанию" else "Default" }
+                        NativeSettingsLink(
+                            title = if (ru) "Параметры Hysteria2" else "Hysteria2 options",
+                            icon = R.drawable.home_tune,
+                            summary = hy2Summary,
+                            enabled = state.editable && !profile.removedFromSubscription,
+                            onClick = { hy2OptsDialog = true },
+                        )
+                    }
+                    if (profile.protocol == Protocol.NAIVE) {
+                        HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        val naiveSummary = buildList {
+                            profile.naiveConcurrency?.takeIf { it > 1 }?.let { add("×$it") }
+                            if (profile.naiveNoPostQuantum) add("No PQ")
+                            if (!profile.naiveExtraHeaders.isNullOrBlank()) add(if (ru) "Заголовки" else "Headers")
+                            if (!profile.naiveHostResolverRules.isNullOrBlank()) add("DNS map")
+                            profile.naiveTunnelTimeoutSec?.let { add("T:${it}s") }
+                            profile.naiveIdleTimeoutSec?.let { add("Idle:${it}s") }
+                        }.joinToString(" · ").ifEmpty { if (ru) "По умолчанию (PQ + ×1)" else "Default (PQ + ×1)" }
+                        NativeSettingsLink(
+                            title = if (ru) "Параметры NaiveProxy" else "NaiveProxy options",
+                            icon = R.drawable.home_tune,
+                            summary = naiveSummary,
+                            enabled = state.editable && !profile.removedFromSubscription,
+                            onClick = { naiveOptsDialog = true },
+                        )
+                    }
+                    if (profile.protocol == Protocol.MIERU) {
+                        HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        val mieruSummary = buildList {
+                            profile.mieruMultiplexing?.let { add(it.removePrefix("MULTIPLEXING_")) }
+                            profile.mieruHandshakeMode?.let { add(if (it == "HANDSHAKE_NO_WAIT") "0-RTT" else "Standard") }
+                            profile.mieruTcpFragment?.let { add(if (it) "TCP Frag: ON" else "TCP Frag: OFF") }
+                            profile.mieruTcpFragmentTarget?.let { add(if (it.endsWith("FIRST_WRITE")) "FirstWrite" else "Session") }
+                            profile.mieruLowEntropyMode?.let { add("LE:${it.removePrefix("LOW_ENTROPY_MODE_")}") }
+                            profile.mieruNonceType?.let { add("Nonce:${it.removePrefix("NONCE_TYPE_")}") }
+                        }.joinToString(" · ").ifEmpty { if (ru) "Из JSON профиля" else "From profile JSON" }
+                        NativeSettingsLink(
+                            title = if (ru) "Параметры Mieru" else "Mieru options",
+                            icon = R.drawable.home_tune,
+                            summary = mieruSummary,
+                            enabled = state.editable && !profile.removedFromSubscription,
+                            onClick = { mieruOptsDialog = true },
+                        )
+                    }
+                }
+            }
+
+            if (profile.protocol == Protocol.VETROFF) {
+                val info = remember(profile.link) { ProfileForm.inspectVetroff(profile.link) }
+                NativeSurface(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("VetroffProxy v0.1.7", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            buildString {
+                                append(if (ru) "Транспорт: " else "Transport: ")
+                                append(info?.transport ?: "auto")
+                                val flags = info?.flags.orEmpty()
+                                if (flags.isNotEmpty()) {
+                                    append("\n")
+                                    append(flags.joinToString(" · "))
+                                }
+                                append("\n")
+                                append(if (ru) "Защита внешних сокетов: VpnService.protect" else "Outer socket protection: VpnService.protect")
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            if (profile.protocol == Protocol.SUDOKU) {
+                val info = remember(profile.link) { ProfileForm.parseSudoku(profile.link) }
+                if (info != null) {
+                    NativeSurface(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Sudoku v0.5.2-2", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                buildString {
+                                    append("AEAD: ${info.aead} · ASCII: ${info.ascii}")
+                                    append("\nDownlink: ${if (info.packedDownlink) "packed" else "pure"}")
+                                    append("\nHTTPMask: ")
+                                    if (info.disableHttpMask) append("disabled")
+                                    else {
+                                        append(info.httpMaskMode)
+                                        if (info.httpMaskTls) append(" + TLS")
+                                        if (info.httpMaskMux.isNotBlank()) append(" · mux:${info.httpMaskMux}")
+                                        if (info.httpMaskHost.isNotBlank()) append(" · ${info.httpMaskHost}")
+                                        if (info.httpMaskPath.isNotBlank()) append(" /${info.httpMaskPath.trimStart('/')}")
+                                    }
+                                    if (info.customTable.isNotBlank() || info.customTables.isNotEmpty()) {
+                                        val count = if (info.customTables.isNotEmpty()) "${info.customTables.size} tables" else "custom table"
+                                        append("\nLayout: $count")
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
@@ -424,6 +541,250 @@ internal fun ProfileDetailsScreen(
                     }) { Text(if (ru) "Сохранить" else "Save") }
                 },
                 dismissButton = { NativeTextButton(onClick = { bwDialog = false }) { Text(if (ru) "Отмена" else "Cancel") } },
+            )
+        }
+        if (hy2OptsDialog) {
+            var fastOpen by remember { mutableStateOf(profile.hysteriaFastOpen) }
+            var lazy by remember { mutableStateOf(profile.hysteriaLazy) }
+            var disablePmtud by remember { mutableStateOf(profile.hysteriaDisablePmtud) }
+            var disableParrot by remember { mutableStateOf(profile.hysteriaDisableChromeParrot) }
+            var disableLossComp by remember { mutableStateOf(profile.hysteriaDisableLossComp) }
+            var congestion by remember { mutableStateOf(profile.hysteriaCongestion) }
+            var bbrProfile by remember { mutableStateOf(profile.hysteriaBbrProfile) }
+            var hopSec by remember { mutableStateOf(profile.hysteriaHopIntervalSec?.toString().orEmpty()) }
+            var err by remember { mutableStateOf<String?>(null) }
+            AlertDialog(
+                onDismissRequest = { hy2OptsDialog = false },
+                title = { Text(if (ru) "Параметры Hysteria2 v2.14" else "Hysteria2 v2.14 options") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(if (ru) "Управление перегрузкой (Congestion)" else "Congestion control", style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(selected = congestion == null, onClick = { congestion = null }, label = { Text("Auto") })
+                            for (c in ProtocolOptions.HYSTERIA_CONGESTION) {
+                                FilterChip(selected = congestion == c, onClick = { congestion = c }, label = { Text(c.uppercase()) })
+                            }
+                        }
+                        if (congestion == null || congestion == "bbr") {
+                            Text("BBR profile", style = MaterialTheme.typography.labelLarge)
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(selected = bbrProfile == null, onClick = { bbrProfile = null }, label = { Text("Auto") })
+                                for (bp in ProtocolOptions.HYSTERIA_BBR_PROFILES) {
+                                    FilterChip(selected = bbrProfile == bp, onClick = { bbrProfile = bp }, label = { Text(bp) })
+                                }
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Fast Open", style = MaterialTheme.typography.bodyLarge)
+                                Text(if (ru) "Меньше задержка старта потоков" else "Lower stream setup latency", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(fastOpen, { fastOpen = it })
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Lazy", style = MaterialTheme.typography.bodyLarge)
+                                Text(if (ru) "Подключение по первому запросу" else "Connect on first request", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(lazy, { lazy = it })
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Disable Path MTU", style = MaterialTheme.typography.bodyLarge)
+                                Text(if (ru) "Помогает в мобильных сетях LTE/5G" else "Helps on mobile networks with PMTUD drops", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(disablePmtud, { disablePmtud = it })
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Disable Chrome Parrot", style = MaterialTheme.typography.bodyLarge)
+                                Text(if (ru) "Отключить имитацию QUIC-отпечатка Chrome" else "Disable Chrome QUIC fingerprint mimicking", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(disableParrot, { disableParrot = it })
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Disable Loss Compensation", style = MaterialTheme.typography.bodyLarge)
+                                Text(if (ru) "Не компенсировать потери в Brutal/BBR" else "Disable bandwidth loss compensation", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(disableLossComp, { disableLossComp = it })
+                        }
+                        OutlinedTextField(
+                            value = hopSec,
+                            onValueChange = { hopSec = it; err = null },
+                            label = { Text(if (ru) "Интервал Port Hopping (5–3600 с)" else "Port Hopping interval (5–3600 s)") },
+                            singleLine = true,
+                            isError = err != null,
+                            supportingText = err?.let { msg -> { Text(msg) } },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        )
+                    }
+                },
+                confirmButton = {
+                    NativeTextButton(onClick = {
+                        val parsed = hopSec.trim().toIntOrNull()
+                        if (hopSec.isNotBlank() && (parsed == null || parsed !in 5..3600)) {
+                            err = if (ru) "Укажите 5–3600 или оставьте пустым" else "Enter 5–3600 or leave empty"
+                        } else {
+                            actions.updateProfileHysteriaOptions(
+                                profile, fastOpen, lazy, parsed, disablePmtud,
+                                congestion, if (congestion == "reno") null else bbrProfile, disableParrot, disableLossComp,
+                            )
+                            hy2OptsDialog = false
+                        }
+                    }) { Text(if (ru) "Сохранить" else "Save") }
+                },
+                dismissButton = { NativeTextButton(onClick = { hy2OptsDialog = false }) { Text(if (ru) "Отмена" else "Cancel") } },
+            )
+        }
+        if (naiveOptsDialog) {
+            var conc by remember { mutableStateOf(profile.naiveConcurrency ?: 1) }
+            var noPq by remember { mutableStateOf(profile.naiveNoPostQuantum) }
+            var headers by remember { mutableStateOf(profile.naiveExtraHeaders.orEmpty().replace("\r\n", "\n")) }
+            var resolverRules by remember { mutableStateOf(profile.naiveHostResolverRules.orEmpty()) }
+            var tunnelTimeout by remember { mutableStateOf(profile.naiveTunnelTimeoutSec?.toString().orEmpty()) }
+            var idleTimeout by remember { mutableStateOf(profile.naiveIdleTimeoutSec?.toString().orEmpty()) }
+            var err by remember { mutableStateOf<String?>(null) }
+            AlertDialog(
+                onDismissRequest = { naiveOptsDialog = false },
+                title = { Text(if (ru) "Параметры NaiveProxy v154" else "NaiveProxy v154 options") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(if (ru) "Параллельные туннели (insecure-concurrency)" else "Concurrent tunnels (insecure-concurrency)", style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (n in 1..4) {
+                                FilterChip(selected = conc == n, onClick = { conc = n }, label = { Text("×$n") })
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(if (ru) "Отключить Post-Quantum TLS" else "Disable Post-Quantum TLS", style = MaterialTheme.typography.bodyLarge)
+                                Text("--no-post-quantum", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(noPq, { noPq = it })
+                        }
+                        OutlinedTextField(
+                            value = headers,
+                            onValueChange = { headers = it; err = null },
+                            label = { Text(if (ru) "Extra headers (Header: Value по строке)" else "Extra headers (Header: Value per line)") },
+                            maxLines = 4,
+                        )
+                        OutlinedTextField(
+                            value = resolverRules,
+                            onValueChange = { resolverRules = it; err = null },
+                            label = { Text("host-resolver-rules (MAP host ip)") },
+                            singleLine = true,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = tunnelTimeout,
+                                onValueChange = { tunnelTimeout = it; err = null },
+                                modifier = Modifier.weight(1f),
+                                label = { Text(if (ru) "Tunnel (60–7200с)" else "Tunnel (60–7200s)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            )
+                            OutlinedTextField(
+                                value = idleTimeout,
+                                onValueChange = { idleTimeout = it; err = null },
+                                modifier = Modifier.weight(1f),
+                                label = { Text(if (ru) "Idle (30–3600с)" else "Idle (30–3600s)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            )
+                        }
+                        err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                    }
+                },
+                confirmButton = {
+                    NativeTextButton(onClick = {
+                        val cleanedHeaders = headers.trim().ifEmpty { null }
+                        val cleanedRules = resolverRules.trim().ifEmpty { null }
+                        val parsedTunnel = tunnelTimeout.trim().toIntOrNull()
+                        val parsedIdle = idleTimeout.trim().toIntOrNull()
+                        when {
+                            cleanedHeaders != null && !ProtocolOptions.validNaiveHeaders(cleanedHeaders) ->
+                                err = if (ru) "Заголовки: Имя: Значение (до 1024 симв.)" else "Headers: Name: Value (max 1024 chars)"
+                            cleanedRules != null && !ProtocolOptions.validNaiveHostResolverRules(cleanedRules) ->
+                                err = if (ru) "Некорректное правило host-resolver-rules" else "Invalid host-resolver-rules"
+                            tunnelTimeout.isNotBlank() && (parsedTunnel == null || parsedTunnel !in 60..7200) ->
+                                err = if (ru) "Tunnel timeout: 60–7200 с" else "Tunnel timeout: 60–7200 s"
+                            idleTimeout.isNotBlank() && (parsedIdle == null || parsedIdle !in 30..3600) ->
+                                err = if (ru) "Idle timeout: 30–3600 с" else "Idle timeout: 30–3600 s"
+                            else -> {
+                                actions.updateProfileNaiveOptions(
+                                    profile, conc.takeIf { it > 1 }, noPq, cleanedHeaders, cleanedRules, parsedTunnel, parsedIdle,
+                                )
+                                naiveOptsDialog = false
+                            }
+                        }
+                    }) { Text(if (ru) "Сохранить" else "Save") }
+                },
+                dismissButton = { NativeTextButton(onClick = { naiveOptsDialog = false }) { Text(if (ru) "Отмена" else "Cancel") } },
+            )
+        }
+        if (mieruOptsDialog) {
+            var mux by remember { mutableStateOf(profile.mieruMultiplexing) }
+            var hs by remember { mutableStateOf(profile.mieruHandshakeMode) }
+            var frag by remember { mutableStateOf(profile.mieruTcpFragment) }
+            var fragTarget by remember { mutableStateOf(profile.mieruTcpFragmentTarget) }
+            var lowEntropy by remember { mutableStateOf(profile.mieruLowEntropyMode) }
+            var nonceType by remember { mutableStateOf(profile.mieruNonceType) }
+            AlertDialog(
+                onDismissRequest = { mieruOptsDialog = false },
+                title = { Text(if (ru) "Параметры Mieru v3.41" else "Mieru v3.41 options") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(if (ru) "Мультиплексирование" else "Multiplexing", style = MaterialTheme.typography.labelLarge)
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(selected = mux == null, onClick = { mux = null }, label = { Text("JSON") })
+                            for (lvl in ProtocolOptions.MIERU_MULTIPLEXING) {
+                                FilterChip(selected = mux == lvl, onClick = { mux = lvl }, label = { Text(lvl.removePrefix("MULTIPLEXING_")) })
+                            }
+                        }
+                        Text(if (ru) "Рукопожатие (Handshake)" else "Handshake mode", style = MaterialTheme.typography.labelLarge)
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(selected = hs == null, onClick = { hs = null }, label = { Text("JSON") })
+                            FilterChip(selected = hs == "HANDSHAKE_STANDARD", onClick = { hs = "HANDSHAKE_STANDARD" }, label = { Text("Standard") })
+                            FilterChip(selected = hs == "HANDSHAKE_NO_WAIT", onClick = { hs = "HANDSHAKE_NO_WAIT" }, label = { Text("0-RTT") })
+                        }
+                        Text(if (ru) "TCP Fragment (обход DPI, Mieru 3.41)" else "TCP Fragment (DPI evasion, Mieru 3.41)", style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(selected = frag == null, onClick = { frag = null }, label = { Text("JSON") })
+                            FilterChip(selected = frag == true, onClick = { frag = true }, label = { Text(if (ru) "Вкл" else "On") })
+                            FilterChip(selected = frag == false, onClick = { frag = false }, label = { Text(if (ru) "Выкл" else "Off") })
+                        }
+                        if (frag != false) {
+                            Text(if (ru) "Цель TCP Fragment" else "TCP Fragment target", style = MaterialTheme.typography.labelLarge)
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(selected = fragTarget == null, onClick = { fragTarget = null }, label = { Text("JSON") })
+                                FilterChip(selected = fragTarget == "TCP_FRAGMENT_TARGET_SESSION", onClick = { fragTarget = "TCP_FRAGMENT_TARGET_SESSION" }, label = { Text("Session") })
+                                FilterChip(selected = fragTarget == "TCP_FRAGMENT_TARGET_FIRST_WRITE", onClick = { fragTarget = "TCP_FRAGMENT_TARGET_FIRST_WRITE" }, label = { Text("FirstWrite") })
+                            }
+                        }
+                        Text(if (ru) "Низкая энтропия (Low Entropy)" else "Low Entropy mode", style = MaterialTheme.typography.labelLarge)
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(selected = lowEntropy == null, onClick = { lowEntropy = null }, label = { Text("JSON") })
+                            for (mode in ProtocolOptions.MIERU_LOW_ENTROPY_MODES) {
+                                FilterChip(selected = lowEntropy == mode, onClick = { lowEntropy = mode }, label = { Text(mode.removePrefix("LOW_ENTROPY_MODE_")) })
+                            }
+                        }
+                        Text(if (ru) "Паттерн Nonce" else "Nonce pattern", style = MaterialTheme.typography.labelLarge)
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(selected = nonceType == null, onClick = { nonceType = null }, label = { Text("JSON") })
+                            for (nt in ProtocolOptions.MIERU_NONCE_TYPES) {
+                                FilterChip(selected = nonceType == nt, onClick = { nonceType = nt }, label = { Text(nt.removePrefix("NONCE_TYPE_")) })
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    NativeTextButton(onClick = {
+                        actions.updateProfileMieruOptions(profile, mux, hs, frag, if (frag == false) null else fragTarget, lowEntropy, nonceType)
+                        mieruOptsDialog = false
+                    }) { Text(if (ru) "Сохранить" else "Save") }
+                },
+                dismissButton = { NativeTextButton(onClick = { mieruOptsDialog = false }) { Text(if (ru) "Отмена" else "Cancel") } },
             )
         }
         if (deleteDialog) {

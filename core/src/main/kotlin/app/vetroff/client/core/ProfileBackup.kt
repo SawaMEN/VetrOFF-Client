@@ -76,11 +76,115 @@ object ProfileJson {
             if (strict) throw JSONException("Invalid or unsupported Hysteria2 bandwidth")
             return null
         }
-        Profile(item.getString("id"), item.getString("name"), protocol, item.getString("link"),
-            item.optString("subscription"), item.optBoolean("removedFromSubscription"), mtu,
-            dns("dns4Override", false), dns("dns6Override", true),
-            tls("tlsSni", HysteriaTls::validSni), tls("tlsPin", HysteriaTls::validPin),
-            bandwidth("hysteriaUpMbps"), bandwidth("hysteriaDownMbps"))
+        fun hysteriaBool(key: String): Boolean {
+            val value = item.opt(key)
+            if (value == null || value == JSONObject.NULL || value == false) return false
+            if (protocol == Protocol.HYSTERIA && value == true) return true
+            if (strict) throw JSONException("Invalid or unsupported Hysteria2 flag: $key")
+            return false
+        }
+        fun hysteriaHop(): Int? {
+            val value = item.opt("hysteriaHopIntervalSec")
+            if (value == null || value == JSONObject.NULL) return null
+            if (protocol == Protocol.HYSTERIA && value is Int && value in 5..3600) return value
+            if (strict) throw JSONException("Invalid or unsupported Hysteria2 hop interval")
+            return null
+        }
+        fun hysteriaEnum(key: String, allowed: List<String>): String? {
+            val value = item.opt(key)
+            if (value == null || value == JSONObject.NULL) return null
+            if (protocol == Protocol.HYSTERIA && value is String && value in allowed) return value
+            if (strict) throw JSONException("Invalid or unsupported Hysteria2 option: $key")
+            return null
+        }
+        fun naiveConc(): Int? {
+            val value = item.opt("naiveConcurrency")
+            if (value == null || value == JSONObject.NULL) return null
+            if (protocol == Protocol.NAIVE && value is Int && value in 1..4) return value
+            if (strict) throw JSONException("Invalid or unsupported NaiveProxy concurrency")
+            return null
+        }
+        fun naiveNoPq(): Boolean {
+            val value = item.opt("naiveNoPostQuantum")
+            if (value == null || value == JSONObject.NULL || value == false) return false
+            if (protocol == Protocol.NAIVE && value == true) return true
+            if (strict) throw JSONException("Invalid or unsupported NaiveProxy post-quantum flag")
+            return false
+        }
+        fun naiveHeaders(): String? {
+            val value = item.opt("naiveExtraHeaders")
+            if (value == null || value == JSONObject.NULL) return null
+            if (protocol == Protocol.NAIVE && value is String && ProtocolOptions.validNaiveHeaders(value)) {
+                return ProtocolOptions.normalizeNaiveHeaders(value)
+            }
+            if (strict) throw JSONException("Invalid or unsupported NaiveProxy extra headers")
+            return null
+        }
+        fun naiveResolverRules(): String? {
+            val value = item.opt("naiveHostResolverRules")
+            if (value == null || value == JSONObject.NULL) return null
+            if (protocol == Protocol.NAIVE && value is String && ProtocolOptions.validNaiveHostResolverRules(value)) {
+                return value.trim()
+            }
+            if (strict) throw JSONException("Invalid or unsupported NaiveProxy host resolver rules")
+            return null
+        }
+        fun naiveTimeout(key: String, range: IntRange): Int? {
+            val value = item.opt(key)
+            if (value == null || value == JSONObject.NULL) return null
+            if (protocol == Protocol.NAIVE && value is Int && value in range) return value
+            if (strict) throw JSONException("Invalid or unsupported NaiveProxy timeout: $key")
+            return null
+        }
+        fun mieruEnum(key: String, allowed: List<String>): String? {
+            val value = item.opt(key)
+            if (value == null || value == JSONObject.NULL) return null
+            if (protocol == Protocol.MIERU && value is String && value in allowed) return value
+            if (strict) throw JSONException("Invalid or unsupported Mieru option: $key")
+            return null
+        }
+        fun mieruBool(key: String): Boolean? {
+            val value = item.opt(key)
+            if (value == null || value == JSONObject.NULL) return null
+            if (protocol == Protocol.MIERU && value is Boolean) return value
+            if (strict) throw JSONException("Invalid or unsupported Mieru flag: $key")
+            return null
+        }
+        Profile(
+            id = item.getString("id"),
+            name = item.getString("name"),
+            protocol = protocol,
+            link = item.getString("link"),
+            subscription = item.optString("subscription"),
+            removedFromSubscription = item.optBoolean("removedFromSubscription"),
+            mtuOverride = mtu,
+            dns4Override = dns("dns4Override", false),
+            dns6Override = dns("dns6Override", true),
+            tlsSni = tls("tlsSni", HysteriaTls::validSni),
+            tlsPin = tls("tlsPin", HysteriaTls::validPin),
+            hysteriaUpMbps = bandwidth("hysteriaUpMbps"),
+            hysteriaDownMbps = bandwidth("hysteriaDownMbps"),
+            hysteriaFastOpen = hysteriaBool("hysteriaFastOpen"),
+            hysteriaLazy = hysteriaBool("hysteriaLazy"),
+            hysteriaHopIntervalSec = hysteriaHop(),
+            hysteriaDisablePmtud = hysteriaBool("hysteriaDisablePmtud"),
+            hysteriaCongestion = hysteriaEnum("hysteriaCongestion", ProtocolOptions.HYSTERIA_CONGESTION),
+            hysteriaBbrProfile = hysteriaEnum("hysteriaBbrProfile", ProtocolOptions.HYSTERIA_BBR_PROFILES),
+            hysteriaDisableChromeParrot = hysteriaBool("hysteriaDisableChromeParrot"),
+            hysteriaDisableLossComp = hysteriaBool("hysteriaDisableLossComp"),
+            naiveConcurrency = naiveConc(),
+            naiveNoPostQuantum = naiveNoPq(),
+            naiveExtraHeaders = naiveHeaders(),
+            naiveHostResolverRules = naiveResolverRules(),
+            naiveTunnelTimeoutSec = naiveTimeout("naiveTunnelTimeoutSec", 60..7200),
+            naiveIdleTimeoutSec = naiveTimeout("naiveIdleTimeoutSec", 30..3600),
+            mieruMultiplexing = mieruEnum("mieruMultiplexing", ProtocolOptions.MIERU_MULTIPLEXING),
+            mieruHandshakeMode = mieruEnum("mieruHandshakeMode", ProtocolOptions.MIERU_HANDSHAKE_MODES),
+            mieruTcpFragment = mieruBool("mieruTcpFragment"),
+            mieruTcpFragmentTarget = mieruEnum("mieruTcpFragmentTarget", ProtocolOptions.MIERU_TCP_FRAGMENT_TARGETS),
+            mieruLowEntropyMode = mieruEnum("mieruLowEntropyMode", ProtocolOptions.MIERU_LOW_ENTROPY_MODES),
+            mieruNonceType = mieruEnum("mieruNonceType", ProtocolOptions.MIERU_NONCE_TYPES),
+        )
     }
 
     fun readSubscriptions(items: JSONArray): List<Subscription> = read(items) { item ->
@@ -101,6 +205,26 @@ object ProfileJson {
             .put("dns4Override", it.dns4Override).put("dns6Override", it.dns6Override)
             .put("tlsSni", it.tlsSni).put("tlsPin", it.tlsPin)
             .put("hysteriaUpMbps", it.hysteriaUpMbps).put("hysteriaDownMbps", it.hysteriaDownMbps)
+            .put("hysteriaFastOpen", it.hysteriaFastOpen)
+            .put("hysteriaLazy", it.hysteriaLazy)
+            .put("hysteriaHopIntervalSec", it.hysteriaHopIntervalSec)
+            .put("hysteriaDisablePmtud", it.hysteriaDisablePmtud)
+            .put("hysteriaCongestion", it.hysteriaCongestion)
+            .put("hysteriaBbrProfile", it.hysteriaBbrProfile)
+            .put("hysteriaDisableChromeParrot", it.hysteriaDisableChromeParrot)
+            .put("hysteriaDisableLossComp", it.hysteriaDisableLossComp)
+            .put("naiveConcurrency", it.naiveConcurrency)
+            .put("naiveNoPostQuantum", it.naiveNoPostQuantum)
+            .put("naiveExtraHeaders", it.naiveExtraHeaders)
+            .put("naiveHostResolverRules", it.naiveHostResolverRules)
+            .put("naiveTunnelTimeoutSec", it.naiveTunnelTimeoutSec)
+            .put("naiveIdleTimeoutSec", it.naiveIdleTimeoutSec)
+            .put("mieruMultiplexing", it.mieruMultiplexing)
+            .put("mieruHandshakeMode", it.mieruHandshakeMode)
+            .put("mieruTcpFragment", it.mieruTcpFragment)
+            .put("mieruTcpFragmentTarget", it.mieruTcpFragmentTarget)
+            .put("mieruLowEntropyMode", it.mieruLowEntropyMode)
+            .put("mieruNonceType", it.mieruNonceType)
     })
 
     fun writeSubscriptions(items: List<Subscription>): JSONArray = JSONArray(items.map {

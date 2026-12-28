@@ -293,8 +293,8 @@ class MainActivity : ComponentActivity() {
         if (probeDelegate.isInitialized()) serverProbes.retainProfiles(pState.entries)
         val logs = frozenLog ?: TunnelClient.logs(this)
         uiState = uiState.copy(
-            versionName = info?.versionName ?: "1.0.0",
-            versionCode = info?.longVersionCode ?: 40L,
+            versionName = info?.versionName ?: "1.1.0",
+            versionCode = info?.longVersionCode ?: 42L,
             profiles = pState,
             status = TunnelClient.status,
             activeProfileId = TunnelClient.activeProfileId,
@@ -353,6 +353,24 @@ class MainActivity : ComponentActivity() {
         override fun updateProfileDns(profile: Profile, dns4: String?, dns6: String?) = this@MainActivity.updateProfileDns(profile, dns4, dns6)
         override fun updateProfileTls(profile: Profile, sni: String?, pin: String?) = this@MainActivity.updateProfileTls(profile, sni, pin)
         override fun updateProfileBandwidth(profile: Profile, upMbps: Int?, downMbps: Int?) = this@MainActivity.updateProfileBandwidth(profile, upMbps, downMbps)
+        override fun updateProfileHysteriaOptions(
+            profile: Profile, fastOpen: Boolean, lazy: Boolean, hopIntervalSec: Int?, disablePmtud: Boolean,
+            congestion: String?, bbrProfile: String?, disableChromeParrot: Boolean, disableLossComp: Boolean,
+        ) = this@MainActivity.updateProfileHysteriaOptions(
+            profile, fastOpen, lazy, hopIntervalSec, disablePmtud, congestion, bbrProfile, disableChromeParrot, disableLossComp,
+        )
+        override fun updateProfileNaiveOptions(
+            profile: Profile, concurrency: Int?, noPostQuantum: Boolean, extraHeaders: String?,
+            hostResolverRules: String?, tunnelTimeoutSec: Int?, idleTimeoutSec: Int?,
+        ) = this@MainActivity.updateProfileNaiveOptions(
+            profile, concurrency, noPostQuantum, extraHeaders, hostResolverRules, tunnelTimeoutSec, idleTimeoutSec,
+        )
+        override fun updateProfileMieruOptions(
+            profile: Profile, multiplexing: String?, handshakeMode: String?, tcpFragment: Boolean?,
+            tcpFragmentTarget: String?, lowEntropyMode: String?, nonceType: String?,
+        ) = this@MainActivity.updateProfileMieruOptions(
+            profile, multiplexing, handshakeMode, tcpFragment, tcpFragmentTarget, lowEntropyMode, nonceType,
+        )
         override fun importFromClipboard() = this@MainActivity.importFromClipboard()
         override fun importFromFile() = this@MainActivity.importFromFile()
         override fun launchQrScanner() = this@MainActivity.launchQrScanner()
@@ -532,6 +550,90 @@ class MainActivity : ComponentActivity() {
     private fun updateProfileBandwidth(profile: Profile, upMbps: Int?, downMbps: Int?) {
         if (!uiState.editable || profile.protocol != Protocol.HYSTERIA) return
         updateProfiles { s -> s.copy(entries = s.entries.map { if (it.id == profile.id && !it.removedFromSubscription) it.copy(hysteriaUpMbps = upMbps, hysteriaDownMbps = downMbps) else it }) }
+    }
+
+    private fun updateProfileHysteriaOptions(
+        profile: Profile,
+        fastOpen: Boolean,
+        lazy: Boolean,
+        hopIntervalSec: Int?,
+        disablePmtud: Boolean,
+        congestion: String?,
+        bbrProfile: String?,
+        disableChromeParrot: Boolean,
+        disableLossComp: Boolean,
+    ) {
+        if (!uiState.editable || profile.protocol != Protocol.HYSTERIA) return
+        updateProfiles { s ->
+            s.copy(entries = s.entries.map {
+                if (it.id == profile.id && !it.removedFromSubscription) {
+                    it.copy(
+                        hysteriaFastOpen = fastOpen,
+                        hysteriaLazy = lazy,
+                        hysteriaHopIntervalSec = hopIntervalSec,
+                        hysteriaDisablePmtud = disablePmtud,
+                        hysteriaCongestion = congestion,
+                        hysteriaBbrProfile = bbrProfile,
+                        hysteriaDisableChromeParrot = disableChromeParrot,
+                        hysteriaDisableLossComp = disableLossComp,
+                    )
+                } else it
+            })
+        }
+    }
+
+    private fun updateProfileNaiveOptions(
+        profile: Profile,
+        concurrency: Int?,
+        noPostQuantum: Boolean,
+        extraHeaders: String?,
+        hostResolverRules: String?,
+        tunnelTimeoutSec: Int?,
+        idleTimeoutSec: Int?,
+    ) {
+        if (!uiState.editable || profile.protocol != Protocol.NAIVE) return
+        val normalized = app.vetroff.client.core.ProtocolOptions.normalizeNaiveHeaders(extraHeaders)
+        val cleanedRules = hostResolverRules?.trim()?.takeIf { it.isNotEmpty() }
+        updateProfiles { s ->
+            s.copy(entries = s.entries.map {
+                if (it.id == profile.id && !it.removedFromSubscription) {
+                    it.copy(
+                        naiveConcurrency = concurrency,
+                        naiveNoPostQuantum = noPostQuantum,
+                        naiveExtraHeaders = normalized,
+                        naiveHostResolverRules = cleanedRules,
+                        naiveTunnelTimeoutSec = tunnelTimeoutSec,
+                        naiveIdleTimeoutSec = idleTimeoutSec,
+                    )
+                } else it
+            })
+        }
+    }
+
+    private fun updateProfileMieruOptions(
+        profile: Profile,
+        multiplexing: String?,
+        handshakeMode: String?,
+        tcpFragment: Boolean?,
+        tcpFragmentTarget: String?,
+        lowEntropyMode: String?,
+        nonceType: String?,
+    ) {
+        if (!uiState.editable || profile.protocol != Protocol.MIERU) return
+        updateProfiles { s ->
+            s.copy(entries = s.entries.map {
+                if (it.id == profile.id && !it.removedFromSubscription) {
+                    it.copy(
+                        mieruMultiplexing = multiplexing,
+                        mieruHandshakeMode = handshakeMode,
+                        mieruTcpFragment = tcpFragment,
+                        mieruTcpFragmentTarget = tcpFragmentTarget,
+                        mieruLowEntropyMode = lowEntropyMode,
+                        mieruNonceType = nonceType,
+                    )
+                } else it
+            })
+        }
     }
 
     private fun importFromClipboard() {

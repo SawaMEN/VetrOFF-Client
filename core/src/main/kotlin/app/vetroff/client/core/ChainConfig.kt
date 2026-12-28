@@ -78,13 +78,13 @@ object ChainConfig {
                 .put("port", socksPort)
                 .put("serverOverride", "${ProxyConfig.HOST}:$relayPort")
                 .toString()
-            Protocol.MIERU -> rewriteMieruConfig(exit.link, socksPort, password, relayPort)
+            Protocol.MIERU -> rewriteMieruConfig(exit, socksPort, password, relayPort)
             else -> error("Unsupported exit protocol for chaining: ${exit.protocol}")
         }
     }
 
-    private fun rewriteMieruConfig(json: String, socksPort: Int, password: String, relayPort: Int): String {
-        val input = JSONObject(json)
+    private fun rewriteMieruConfig(exit: Profile, socksPort: Int, password: String, relayPort: Int): String {
+        val input = JSONObject(exit.link)
         val activeName = input.getString("activeProfile")
         val profiles = input.getJSONArray("profiles")
         val rewritten = JSONArray()
@@ -101,6 +101,7 @@ object ChainConfig {
                 binding.put("protocol", "TCP")
                 server.put("portBindings", JSONArray().put(binding))
                 item.put("servers", JSONArray().put(server))
+                ProxyConfig.applyMieruOverrides(item, exit)
             }
             rewritten.put(item)
         }
@@ -112,6 +113,7 @@ object ChainConfig {
             .put("socks5Port", socksPort)
             .put("socks5ListenLAN", false)
             .put("socks5Authentication", JSONArray().put(auth))
+            .put("advancedSettings", JSONObject().put("noCheckUpdate", true))
             .toString()
     }
 }

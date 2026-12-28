@@ -28,6 +28,40 @@ internal data class TunnelRequest(
             val link = intent.getStringExtra("link")?.takeIf(protocol::accepts) ?: return null
             val upMbps = intent.getIntExtra("hy2UpMbps", 0).takeIf { protocol == Protocol.HYSTERIA && it in 1..10000 }
             val downMbps = intent.getIntExtra("hy2DownMbps", 0).takeIf { protocol == Protocol.HYSTERIA && it in 1..10000 }
+            val hy2FastOpen = protocol == Protocol.HYSTERIA && intent.getBooleanExtra("hy2FastOpen", false)
+            val hy2Lazy = protocol == Protocol.HYSTERIA && intent.getBooleanExtra("hy2Lazy", false)
+            val hy2HopSec = intent.getIntExtra("hy2HopSec", 0).takeIf { protocol == Protocol.HYSTERIA && it in 5..3600 }
+            val hy2DisablePmtud = protocol == Protocol.HYSTERIA && intent.getBooleanExtra("hy2DisablePmtud", false)
+            val hy2Congestion = intent.getStringExtra("hy2Congestion")
+                ?.takeIf { protocol == Protocol.HYSTERIA && it in app.vetroff.client.core.ProtocolOptions.HYSTERIA_CONGESTION }
+            val hy2BbrProfile = intent.getStringExtra("hy2BbrProfile")
+                ?.takeIf { protocol == Protocol.HYSTERIA && it in app.vetroff.client.core.ProtocolOptions.HYSTERIA_BBR_PROFILES }
+            val hy2DisableChromeParrot = protocol == Protocol.HYSTERIA && intent.getBooleanExtra("hy2DisableChromeParrot", false)
+            val hy2DisableLossComp = protocol == Protocol.HYSTERIA && intent.getBooleanExtra("hy2DisableLossComp", false)
+            val naiveConc = intent.getIntExtra("naiveConc", 0).takeIf { protocol == Protocol.NAIVE && it in 1..4 }
+            val naiveNoPq = protocol == Protocol.NAIVE && intent.getBooleanExtra("naiveNoPq", false)
+            val naiveHeaders = intent.getStringExtra("naiveHeaders")
+                ?.takeIf { protocol == Protocol.NAIVE && it.isNotBlank() && app.vetroff.client.core.ProtocolOptions.validNaiveHeaders(it) }
+                ?.let { app.vetroff.client.core.ProtocolOptions.normalizeNaiveHeaders(it) }
+            val naiveResolverRules = intent.getStringExtra("naiveResolverRules")
+                ?.trim()?.takeIf { protocol == Protocol.NAIVE && it.isNotEmpty() && app.vetroff.client.core.ProtocolOptions.validNaiveHostResolverRules(it) }
+            val naiveTunnelTimeout = intent.getIntExtra("naiveTunnelTimeout", 0).takeIf { protocol == Protocol.NAIVE && it in 60..7200 }
+            val naiveIdleTimeout = intent.getIntExtra("naiveIdleTimeout", 0).takeIf { protocol == Protocol.NAIVE && it in 30..3600 }
+            val mieruMux = intent.getStringExtra("mieruMux")
+                ?.takeIf { protocol == Protocol.MIERU && it in app.vetroff.client.core.ProtocolOptions.MIERU_MULTIPLEXING }
+            val mieruHandshake = intent.getStringExtra("mieruHandshake")
+                ?.takeIf { protocol == Protocol.MIERU && it in app.vetroff.client.core.ProtocolOptions.MIERU_HANDSHAKE_MODES }
+            val mieruTcpFragment = when (intent.getIntExtra("mieruTcpFragment", -1)) {
+                1 -> true
+                0 -> false
+                else -> null
+            }.takeIf { protocol == Protocol.MIERU }
+            val mieruTcpFragmentTarget = intent.getStringExtra("mieruTcpFragmentTarget")
+                ?.takeIf { protocol == Protocol.MIERU && it in app.vetroff.client.core.ProtocolOptions.MIERU_TCP_FRAGMENT_TARGETS }
+            val mieruLowEntropyMode = intent.getStringExtra("mieruLowEntropyMode")
+                ?.takeIf { protocol == Protocol.MIERU && it in app.vetroff.client.core.ProtocolOptions.MIERU_LOW_ENTROPY_MODES }
+            val mieruNonceType = intent.getStringExtra("mieruNonceType")
+                ?.takeIf { protocol == Protocol.MIERU && it in app.vetroff.client.core.ProtocolOptions.MIERU_NONCE_TYPES }
             val defaults = TunnelSettings.DEFAULT
             val mtu = intent.getIntExtra("mtu", defaults.mtu)
             val dns4 = intent.getStringExtra("dns4") ?: defaults.dns4
@@ -42,13 +76,66 @@ internal data class TunnelRequest(
                     password = intent.getStringExtra("lanPassword").orEmpty(),
                 ).validated()
             }.getOrDefault(LanProxyConfig())
-            val primary = Profile(id, name, protocol, link, hysteriaUpMbps = upMbps, hysteriaDownMbps = downMbps)
+            val primary = Profile(
+                id = id,
+                name = name,
+                protocol = protocol,
+                link = link,
+                hysteriaUpMbps = upMbps,
+                hysteriaDownMbps = downMbps,
+                hysteriaFastOpen = hy2FastOpen,
+                hysteriaLazy = hy2Lazy,
+                hysteriaHopIntervalSec = hy2HopSec,
+                hysteriaDisablePmtud = hy2DisablePmtud,
+                hysteriaCongestion = hy2Congestion,
+                hysteriaBbrProfile = hy2BbrProfile,
+                hysteriaDisableChromeParrot = hy2DisableChromeParrot,
+                hysteriaDisableLossComp = hy2DisableLossComp,
+                naiveConcurrency = naiveConc,
+                naiveNoPostQuantum = naiveNoPq,
+                naiveExtraHeaders = naiveHeaders,
+                naiveHostResolverRules = naiveResolverRules,
+                naiveTunnelTimeoutSec = naiveTunnelTimeout,
+                naiveIdleTimeoutSec = naiveIdleTimeout,
+                mieruMultiplexing = mieruMux,
+                mieruHandshakeMode = mieruHandshake,
+                mieruTcpFragment = mieruTcpFragment,
+                mieruTcpFragmentTarget = mieruTcpFragmentTarget,
+                mieruLowEntropyMode = mieruLowEntropyMode,
+                mieruNonceType = mieruNonceType,
+            )
             val exitId = intent.getStringExtra("chainExitId").orEmpty()
             val exitProto = Protocol.entries.firstOrNull { it.name == intent.getStringExtra("chainExitProtocol") }
             val exitLink = intent.getStringExtra("chainExitLink").orEmpty()
             val exitName = intent.getStringExtra("chainExitName").orEmpty()
             val chainExit = if (exitId.isNotBlank() && exitProto != null && exitProto.accepts(exitLink)) {
-                Profile(exitId, exitName, exitProto, exitLink).takeIf { ChainConfig.canChain(primary, it) }
+                val exitMux = intent.getStringExtra("chainExitMieruMux")
+                    ?.takeIf { exitProto == Protocol.MIERU && it in app.vetroff.client.core.ProtocolOptions.MIERU_MULTIPLEXING }
+                val exitHs = intent.getStringExtra("chainExitMieruHandshake")
+                    ?.takeIf { exitProto == Protocol.MIERU && it in app.vetroff.client.core.ProtocolOptions.MIERU_HANDSHAKE_MODES }
+                val exitFrag = when (intent.getIntExtra("chainExitMieruTcpFragment", -1)) {
+                    1 -> true
+                    0 -> false
+                    else -> null
+                }.takeIf { exitProto == Protocol.MIERU }
+                val exitFragTarget = intent.getStringExtra("chainExitMieruTcpFragmentTarget")
+                    ?.takeIf { exitProto == Protocol.MIERU && it in app.vetroff.client.core.ProtocolOptions.MIERU_TCP_FRAGMENT_TARGETS }
+                val exitLowEntropy = intent.getStringExtra("chainExitMieruLowEntropyMode")
+                    ?.takeIf { exitProto == Protocol.MIERU && it in app.vetroff.client.core.ProtocolOptions.MIERU_LOW_ENTROPY_MODES }
+                val exitNonce = intent.getStringExtra("chainExitMieruNonceType")
+                    ?.takeIf { exitProto == Protocol.MIERU && it in app.vetroff.client.core.ProtocolOptions.MIERU_NONCE_TYPES }
+                Profile(
+                    id = exitId,
+                    name = exitName,
+                    protocol = exitProto,
+                    link = exitLink,
+                    mieruMultiplexing = exitMux,
+                    mieruHandshakeMode = exitHs,
+                    mieruTcpFragment = exitFrag,
+                    mieruTcpFragmentTarget = exitFragTarget,
+                    mieruLowEntropyMode = exitLowEntropy,
+                    mieruNonceType = exitNonce,
+                ).takeIf { ChainConfig.canChain(primary, it) }
             } else null
             TunnelRequest(
                 profile = primary,
