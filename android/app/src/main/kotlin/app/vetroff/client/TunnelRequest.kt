@@ -18,7 +18,7 @@ internal data class TunnelRequest(
     val chainExit: Profile? = null,
     val dynamicNotification: Boolean = true,
 ) {
-    val autoRecover get() = settings.autoRecover
+    val autoRecover get() = settings.autoRecover || settings.autoBalance
 
     companion object {
         fun parse(intent: Intent): TunnelRequest? = runCatching {
@@ -42,7 +42,8 @@ internal data class TunnelRequest(
                     password = intent.getStringExtra("lanPassword").orEmpty(),
                 ).validated()
             }.getOrDefault(LanProxyConfig())
-            val primary = Profile(id, name, protocol, link, hysteriaUpMbps = upMbps, hysteriaDownMbps = downMbps)
+            val primary = Profile(id, name, protocol, link, subscription = intent.getStringExtra("subscriptionId").orEmpty(),
+                hysteriaUpMbps = upMbps, hysteriaDownMbps = downMbps)
             val exitId = intent.getStringExtra("chainExitId").orEmpty()
             val exitProto = Protocol.entries.firstOrNull { it.name == intent.getStringExtra("chainExitProtocol") }
             val exitLink = intent.getStringExtra("chainExitLink").orEmpty()
@@ -50,6 +51,7 @@ internal data class TunnelRequest(
             val chainExit = if (exitId.isNotBlank() && exitProto != null && exitProto.accepts(exitLink)) {
                 Profile(exitId, exitName, exitProto, exitLink).takeIf { ChainConfig.canChain(primary, it) }
             } else null
+            if (intent.getBooleanExtra("chainEnabled", false) && chainExit == null) return null
             TunnelRequest(
                 profile = primary,
                 settings = TunnelSettings(
@@ -57,6 +59,7 @@ internal data class TunnelRequest(
                     dns4 = dns4,
                     dns6 = dns6,
                     autoRecover = intent.getBooleanExtra("autoRecover", false),
+                    autoBalance = intent.getBooleanExtra("autoBalance", false),
                     ipv6 = intent.getBooleanExtra("ipv6", true) || protocol == Protocol.VETROFF,
                     vetroffTcpOnly = intent.getBooleanExtra("vetroffTcpOnly", false),
                 ),

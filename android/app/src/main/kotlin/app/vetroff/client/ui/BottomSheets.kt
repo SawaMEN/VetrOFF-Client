@@ -254,11 +254,14 @@ internal fun AddProfileSheet(
                             }
                         } else {
                             val proto = Protocol.entries.firstOrNull { it.name == selectedProto } ?: Protocol.VETROFF
-                            if (!proto.accepts(trimmed)) {
+                            val link = if (proto == Protocol.MIERU && trimmed.startsWith("mierus://")) {
+                                app.vetroff.client.core.MieruLink.toJson(trimmed)
+                            } else trimmed
+                            if (link == null || !proto.accepts(link)) {
                                 errorText = if (ru) "Некорректная конфигурация ${proto.label}" else "Invalid ${proto.label} config"
                             } else {
                                 onDismiss()
-                                actions.saveManualProfile(null, name.trim().ifEmpty { proto.label }, proto, trimmed)
+                                actions.saveManualProfile(null, name.trim().ifEmpty { proto.label }, proto, link)
                             }
                         }
                     },
@@ -347,7 +350,7 @@ internal fun ProfilesSheet(
                         modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
                     )
                     for (profile in group.profiles) {
-                        val selected = profile.id == state.profiles.selectedId
+                        val selected = profile.id == (state.activeProfileId ?: state.profiles.selectedId)
                         val region = ServerRegionDetector.detect(profile.name)
                         Surface(
                             onClick = {
@@ -418,6 +421,8 @@ internal fun ServersSheet(
                     Icon(painterResource(R.drawable.native_outbound_sort), contentDescription = "Sort")
                 }
             }
+            NativeSurface(Modifier.fillMaxWidth()) { AutoBalanceSwitch(state, actions, ru) }
+            Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
@@ -469,7 +474,7 @@ internal fun ServersSheet(
                 }
                 NativeTextButton(
                     onClick = { actions.chooseFastestServer(visible) },
-                    enabled = !state.probing && visible.isNotEmpty(),
+                    enabled = !state.probing && !state.busy && visible.isNotEmpty(),
                 ) {
                     Text(if (ru) "Самый быстрый" else "Fastest")
                 }
@@ -478,7 +483,7 @@ internal fun ServersSheet(
             Spacer(Modifier.height(8.dp))
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (profile in visible) {
-                    val selected = profile.id == state.profiles.selectedId
+                    val selected = profile.id == (state.activeProfileId ?: state.profiles.selectedId)
                     val probe = state.probeResults[profile]
                     val region = ServerRegionDetector.detect(profile.name)
                     val scheme = MaterialTheme.colorScheme
@@ -837,6 +842,7 @@ internal fun ProfileEditorDialog(
     var naiveHost by rememberSaveable { mutableStateOf(naiveInit?.host.orEmpty()) }
     var naivePort by rememberSaveable { mutableStateOf(naiveInit?.port?.toString() ?: "443") }
     var naiveUser by rememberSaveable { mutableStateOf(naiveInit?.username.orEmpty()) }
+    var naiveSni by rememberSaveable { mutableStateOf(naiveInit?.sni.orEmpty()) }
     var naivePass by rememberSaveable { mutableStateOf(naiveInit?.password.orEmpty()) }
     var err by remember { mutableStateOf<String?>(null) }
 
@@ -876,12 +882,13 @@ internal fun ProfileEditorDialog(
                     }
                     OutlinedTextField(naiveHost, { naiveHost = it }, Modifier.fillMaxWidth(), label = { Text("Host") }, singleLine = true)
                     OutlinedTextField(naivePort, { naivePort = it }, Modifier.fillMaxWidth(), label = { Text("Port") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    OutlinedTextField(naiveSni, { naiveSni = it }, Modifier.fillMaxWidth(), label = { Text("SNI") }, singleLine = true)
                     OutlinedTextField(naiveUser, { naiveUser = it }, Modifier.fillMaxWidth(), label = { Text("Username") }, singleLine = true)
                     OutlinedTextField(naivePass, { naivePass = it }, Modifier.fillMaxWidth(), label = { Text("Password") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
                 } else {
                     OutlinedTextField(
                         raw, { raw = it; err = null }, Modifier.fillMaxWidth(),
-                        label = { Text(if (proto == Protocol.MIERU) "Mieru JSON" else "${proto.label} URI") },
+                        label = { Text(if (proto == Protocol.MIERU) "Mieru JSON / mierus://" else "${proto.label} URI") },
                         maxLines = 8,
                         textStyle = MaterialTheme.typography.bodySmall.copy(
                             fontFamily = if (proto == Protocol.MIERU) FontFamily.Monospace else FontFamily.Default,
@@ -915,11 +922,13 @@ internal fun ProfileEditorDialog(
                         if (naiveHost.isBlank() || port == null || port !in 1..65535) null
                         else runCatching {
                             ProfileForm.buildNaive(
-                                ProfileForm.NaiveFields(if (naiveQuic) "naive+quic" else "naive+https", naiveHost.trim(), port, naiveUser, naivePass),
+                                ProfileForm.NaiveFields(if (naiveQuic) "naive+quic" else "naive+https", naiveHost.trim(), port, naiveUser, naivePass, naiveSni.trim()),
                                 title,
                             )
                         }.getOrNull()
                     }
+                    proto == Protocol.MIERU && raw.trim().startsWith("mierus://") ->
+                        app.vetroff.client.core.MieruLink.toJson(raw.trim())
                     else -> raw.trim()
                 }
                 if (built == null || !proto.accepts(built)) {

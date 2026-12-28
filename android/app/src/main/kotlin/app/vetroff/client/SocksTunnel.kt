@@ -131,15 +131,16 @@ internal class SocksTunnel private constructor(private val directory: Path) : Au
             profile: Profile,
             chainExit: Profile?,
             onStarted: (Process) -> Unit,
+            captureLogs: Boolean = true,
             cancelled: () -> Boolean,
         ): SocksTunnel {
             val tunnel = SocksTunnel(Files.createTempDirectory(context.cacheDir.toPath(), "tunnel-"))
             try {
                 if (chainExit != null && ChainConfig.canChain(profile, chainExit)) {
                     val target = checkNotNull(ChainConfig.extractExitTarget(chainExit))
-                    TunnelLog.add("Запуск цепочки: ${profile.protocol.label} → ${chainExit.protocol.label}",
+                    if (captureLogs) TunnelLog.add("Запуск цепочки: ${profile.protocol.label} → ${chainExit.protocol.label}",
                         TunnelLog.Level.INFO, TunnelLog.Source.VPN)
-                    val entry = SocksProcess.start(context, profile, onStarted, captureLogs = true, cancelled = cancelled)
+                    val entry = SocksProcess.start(context, profile, onStarted, captureLogs = captureLogs, cancelled = cancelled)
                     tunnel.entryCore = entry
                     val tcpRelay = ChainTcpRelay(entry.port, entry.password, target)
                     tcpRelay.start()
@@ -148,14 +149,14 @@ internal class SocksTunnel private constructor(private val directory: Path) : Au
                         context = context,
                         profile = chainExit,
                         onStarted = onStarted,
-                        captureLogs = true,
+                        captureLogs = captureLogs,
                         configBuilder = { port, pass ->
                             ChainConfig.createExitProxyConfig(chainExit, port, pass, tcpRelay.localPort)
                         },
                         cancelled = cancelled,
                     )
                 } else {
-                    tunnel.core = SocksProcess.start(context, profile, onStarted, captureLogs = true, cancelled = cancelled)
+                    tunnel.core = SocksProcess.start(context, profile, onStarted, captureLogs = captureLogs, cancelled = cancelled)
                 }
                 return tunnel
             } catch (failure: Exception) {

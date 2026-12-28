@@ -29,6 +29,8 @@
                 <data android:scheme="sudoku" />
                 <data android:scheme="hysteria2" />
                 <data android:scheme="hy2" />
+                <data android:scheme="naive" />
+                <data android:scheme="mierus" />
                 <data android:scheme="naive+https" />
                 <data android:scheme="naive+quic" />
             </intent-filter>

@@ -20,6 +20,7 @@ data class AppSettingsSnapshot(
     val dns6: String = "2620:fe::fe",
     val ipv6: Boolean = true,
     val autoRecover: Boolean = false,
+    val autoBalance: Boolean = false,
     val vetroffTcpOnly: Boolean = false,
     val excludedRoutes: List<String> = emptyList(),
     val blockAds: Boolean = false,
@@ -53,6 +54,7 @@ object SettingsTransfer {
             .put("dns6", snapshot.dns6)
             .put("ipv6", snapshot.ipv6)
             .put("autoRecover", snapshot.autoRecover)
+            .put("autoBalance", snapshot.autoBalance)
             .put("vetroffTcpOnly", snapshot.vetroffTcpOnly)
             .put("excludedRoutes", snapshot.excludedRoutes.joinToString("\n"))
             .put("blockAds", snapshot.blockAds)
@@ -112,6 +114,7 @@ object SettingsTransfer {
             dns6 = dns6,
             ipv6 = obj.optBoolean("ipv6", true),
             autoRecover = obj.optBoolean("autoRecover", false),
+            autoBalance = obj.optBoolean("autoBalance", false),
             vetroffTcpOnly = obj.optBoolean("vetroffTcpOnly", false),
             excludedRoutes = routes,
             blockAds = obj.optBoolean("blockAds", false),

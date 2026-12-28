@@ -221,6 +221,8 @@ fun main() {
     val fullDecoded = SettingsTransfer.decode(String(SettingsTransfer.encode(settingsSnap, includeSecrets = true)))
     check(fullDecoded.lanPassword == "topsecret" && fullDecoded.releaseChannel == ReleaseChannel.PRERELEASE)
 
+    protocolRegression()
+    latencyRegression()
     dnsRegression()
     udpDnsRegression()
     println("Core regression checks passed")

@@ -85,14 +85,14 @@ class MainActivity : ComponentActivity() {
     private var frozenLog: List<TunnelLog.Entry>? = null
 
     private val probeDelegate = lazy {
-        ServerProbeController(this) { publishProbeState() }
+        ServerProbeController(this) { publishProbeState() }.also { syncProbes(it, profiles.read()) }
     }
     private val serverProbes by probeDelegate
 
     private val ticker = object : Runnable {
         override fun run() {
             if (!screenStarted) return
-            syncState()
+            if (TunnelClient.refresh(this@MainActivity)) syncTunnel() else syncState()
             handler.postDelayed(this, if (uiState.status.isActive || uiState.launching || uiState.pendingServerSwitch != null) 1000L else 2500L)
         }
     }
@@ -100,8 +100,6 @@ class MainActivity : ComponentActivity() {
     private val events = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == SubscriptionUpdates.PROFILES_CHANGED) {
-                val latest = profiles.read()
-                if (probeDelegate.isInitialized()) serverProbes.retainProfiles(latest.entries)
                 syncState()
                 return
             }
@@ -287,15 +285,22 @@ class MainActivity : ComponentActivity() {
         syncState()
     }
 
+    private fun syncProbes(controller: ServerProbeController, state: Profiles) {
+        controller.sync(state.entries, tunnelStore.chain(),
+            getSystemService(android.net.ConnectivityManager::class.java).activeNetwork)
+    }
+
     private fun syncState() {
         val info = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
         val pState = profiles.read()
-        if (probeDelegate.isInitialized()) serverProbes.retainProfiles(pState.entries)
+        if (probeDelegate.isInitialized() || TunnelClient.autoSampleAt > 0) syncProbes(serverProbes, pState)
         val logs = frozenLog ?: TunnelClient.logs(this)
         uiState = uiState.copy(
             versionName = info?.versionName ?: "1.0.0",
             versionCode = info?.longVersionCode ?: 40L,
             profiles = pState,
+            probeResults = if (probeDelegate.isInitialized()) serverProbes.results.toMap() else emptyMap(),
+            internetResult = uiState.internetResult.takeIf { internetSession == TunnelClient.readySession },
             status = TunnelClient.status,
             activeProfileId = TunnelClient.activeProfileId,
             traffic = TunnelClient.traffic,
@@ -432,8 +437,10 @@ class MainActivity : ComponentActivity() {
 
     private fun selectProfile(profile: Profile) {
         val state = profiles.read()
-        if (state.selectedId == profile.id || state.entries.none { it.id == profile.id && !it.removedFromSubscription }) return
         TunnelClient.refresh(this)
+        if ((TunnelClient.activeProfileId ?: state.selectedId) == profile.id ||
+            state.entries.none { it.id == profile.id && !it.removedFromSubscription }) return
+        if (!validChain(profile)) return
         if (TunnelClient.alwaysOn && TunnelClient.status.isActive) {
             toast(tr("Сначала отключите постоянный VPN в настройках Android.", "Disable Always-on VPN in Android settings first."))
             return
@@ -467,6 +474,16 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
+    private fun validChain(profile: Profile): Boolean {
+        val chain = tunnelStore.chain()
+        if (!chain.enabled || profiles.read().entries.any {
+                it.id == chain.exitProfileId && app.vetroff.client.core.ChainConfig.canChain(profile, it)
+            }) return true
+        toast(tr("Выберите совместимый выходной сервер или отключите цепочку.",
+            "Choose a compatible exit server or turn off chaining."))
+        return false
+    }
+
     private fun requestVpn(id: String) {
         pendingProfileId = id
         val permission = VpnService.prepare(this)
@@ -476,7 +493,8 @@ class MainActivity : ComponentActivity() {
     private fun startTunnel() {
         val id = pendingProfileId ?: return
         pendingProfileId = null
-        val profile = profiles.read().entries.firstOrNull { it.id == id } ?: return
+        val profile = profiles.read().entries.firstOrNull { it.id == id && !it.removedFromSubscription } ?: return
+        if (!validChain(profile)) return
         try {
             startForegroundService(TunnelClient.startIntent(this, profile))
             uiState = uiState.copy(launching = true)
@@ -696,10 +714,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun testServer(profile: Profile) {
+        val scope = if (TunnelClient.readySession != null && profile.id == TunnelClient.activeProfileId) Scope.ACTIVE else Scope.PROFILE
         serverProbes.start(listOf(profile)) { result ->
             when (result) {
-                is ServerProbeResult.Success -> recordCheck(profile.protocol, Scope.PROFILE, Outcome.SUCCESS, result.millis)
-                ServerProbeResult.Failed -> recordCheck(profile.protocol, Scope.PROFILE, Outcome.FAILED)
+                is ServerProbeResult.Success -> recordCheck(profile.protocol, scope, Outcome.SUCCESS, result.millis)
+                ServerProbeResult.Failed -> recordCheck(profile.protocol, scope, Outcome.FAILED)
                 ServerProbeResult.Running -> Unit
             }
         }
@@ -772,6 +791,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun saveTunnelSettings(settings: TunnelSettings) {
+        if (!uiState.editable) return
         tunnelStore.save(settings)
         syncState()
     }
@@ -950,6 +970,7 @@ class MainActivity : ComponentActivity() {
             dns6 = t.dns6,
             ipv6 = t.ipv6,
             autoRecover = t.autoRecover,
+            autoBalance = t.autoBalance,
             vetroffTcpOnly = t.vetroffTcpOnly,
             excludedRoutes = tunnelStore.excludedRoutes().map { it.toString() },
             blockAds = f.blockAds,
@@ -964,7 +985,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyImportedSettings(decoded: AppSettingsSnapshot) {
-        tunnelStore.save(TunnelSettings(decoded.mtu, decoded.dns4, decoded.dns6, decoded.autoRecover, decoded.ipv6, decoded.vetroffTcpOnly))
+        tunnelStore.save(TunnelSettings(decoded.mtu, decoded.dns4, decoded.dns6, decoded.autoRecover, decoded.ipv6, decoded.vetroffTcpOnly, decoded.autoBalance))
         tunnelStore.saveExcludedRoutes(RouteExclusions.parse(decoded.excludedRoutes.joinToString("\n")))
         tunnelStore.saveTrafficFilters(TrafficFilterState(decoded.blockAds, decoded.blockTelemetry, decoded.blockMalware, decoded.dnsCustomRules))
         tunnelStore.saveLanProxy(LanProxyConfig(decoded.lanEnabled, decoded.lanPort, decoded.lanUser, decoded.lanPassword))

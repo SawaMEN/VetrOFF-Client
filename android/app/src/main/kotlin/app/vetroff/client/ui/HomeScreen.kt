@@ -256,14 +256,14 @@ internal fun HomeScreen(
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                             val (delayText, delayColor) = when (probe) {
-                                is ServerProbeResult.Success -> "${probe.millis} ms" to when {
+                                is ServerProbeResult.Success -> (if (ru) "HTTPS · ${probe.millis} мс" else "HTTPS · ${probe.millis} ms") to when {
                                     probe.millis < 150 -> Color(0xFF4CAF50)
                                     probe.millis < 400 -> Color(0xFFF2B84B)
                                     else -> MaterialTheme.colorScheme.error
                                 }
                                 ServerProbeResult.Running -> (if (ru) "Проверка…" else "Testing…") to MaterialTheme.colorScheme.primary
-                                ServerProbeResult.Failed -> (if (ru) "Таймаут" else "Timeout") to MaterialTheme.colorScheme.error
-                                null -> (if (ru) "Проверить пинг" else "Test delay") to MaterialTheme.colorScheme.onSurfaceVariant
+                                ServerProbeResult.Failed -> (if (ru) "Сбой проверки" else "Test failed") to MaterialTheme.colorScheme.error
+                                null -> (if (ru) "Проверить пинг · HTTPS" else "Test delay · HTTPS") to MaterialTheme.colorScheme.onSurfaceVariant
                             }
                             Text(
                                 delayText,
@@ -614,7 +614,8 @@ private fun ConnectionButtonCard(
                     }
                 }
             }
-            NativeAnimatedText(text = statusLabel, label = "statusLabel") { shown ->
+            val autoLabel = if (state.tunnelSettings.autoBalance) (if (ru) "Авто · " else "Auto · ") else ""
+            NativeAnimatedText(text = autoLabel + statusLabel, label = "statusLabel") { shown ->
                 Text(
                     shown,
                     Modifier.heightIn(min = 24.dp),

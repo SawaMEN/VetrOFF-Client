@@ -6,6 +6,9 @@ import java.net.URLEncoder
 import java.util.Base64
 import org.json.JSONObject
 
+// URI user info is not form data. A literal '+' is part of the credential.
+internal fun decodeUserInfo(value: String): String = URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
+
 /** Structured fields and safe summaries for editing and inspecting profiles of all five protocols. */
 object ProfileForm {
     data class HysteriaFields(
@@ -25,6 +28,7 @@ object ProfileForm {
         val port: Int,
         val username: String,
         val password: String,
+        val sni: String = "",
     )
 
     fun parseHysteria(link: String): HysteriaFields? = runCatching {
@@ -32,7 +36,7 @@ object ProfileForm {
         if (uri.scheme !in setOf("hysteria2", "hy2")) return null
         val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
         val port = if (uri.port > 0) uri.port else 443
-        val auth = uri.rawUserInfo?.let { URLDecoder.decode(it, "UTF-8") }.orEmpty()
+        val auth = uri.rawUserInfo?.let(::decodeUserInfo).orEmpty()
         val query = parseQuery(uri.rawQuery)
         HysteriaFields(
             host = host,
@@ -64,18 +68,30 @@ object ProfileForm {
 
     fun parseNaive(link: String): NaiveFields? = runCatching {
         val uri = URI.create(link.substringBefore('#'))
-        val scheme = when (uri.scheme) {
-            "naive+https", "https" -> "naive+https"
-            "naive+quic", "quic" -> "naive+quic"
+        if (uri.path !in listOf("", "/") || uri.port != -1 && uri.port !in 1..65535 ||
+            uri.rawAuthority?.endsWith(':') != false) return null
+        val query = parseQuery(uri.rawQuery)
+        if (query.keys.any { it !in setOf("sni", "quic", "host", "quic_congestion_control") }) return null
+        val quic = when (query["quic"]?.lowercase()) {
+            "true", "1" -> true
+            "false", "0" -> false
+            null -> null
             else -> return null
         }
-        val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
-        val port = if (uri.port > 0) uri.port else 443
+        val scheme = when (uri.scheme) {
+            "naive" -> if (quic == true) "naive+quic" else "naive+https"
+            "naive+https", "https" -> if (quic == true) return null else "naive+https"
+            "naive+quic", "quic" -> if (quic == false) return null else "naive+quic"
+            else -> return null
+        }
+        val host = uri.host?.takeIf { it.isNotBlank() && '%' !in it } ?: return null
+        val sni = query["sni"].orEmpty()
+        if (sni.isNotEmpty() && !HysteriaTls.validSni(sni)) return null
         val userInfo = uri.rawUserInfo.orEmpty()
-        val colon = userInfo.indexOf(':')
-        val user = if (colon >= 0) URLDecoder.decode(userInfo.substring(0, colon), "UTF-8") else URLDecoder.decode(userInfo, "UTF-8")
-        val pass = if (colon >= 0) URLDecoder.decode(userInfo.substring(colon + 1), "UTF-8") else ""
-        NaiveFields(scheme, host, port, user, pass)
+        val user = decodeUserInfo(userInfo.substringBefore(':'))
+        val pass = decodeUserInfo(userInfo.substringAfter(':', ""))
+        if (user.isEmpty() && pass.isNotEmpty()) return null
+        NaiveFields(scheme, host, if (uri.port == -1) 443 else uri.port, user, pass, sni)
     }.getOrNull()
 
     fun buildNaive(fields: NaiveFields, name: String = ""): String {
@@ -83,6 +99,9 @@ object ProfileForm {
         require(fields.scheme in setOf("naive+https", "naive+quic"))
         require(host.isNotEmpty() && fields.port in 1..65535) { "Invalid NaiveProxy host or port" }
         val formattedHost = if (':' in host && !host.startsWith("[")) "[$host]" else host
+        require(fields.username.isNotEmpty() || fields.password.isEmpty())
+        require(fields.sni.isEmpty() || HysteriaTls.validSni(fields.sni))
+        val query = if (fields.sni.isEmpty()) "" else "?sni=${encode(fields.sni)}"
         val userInfo = when {
             fields.username.isNotEmpty() && fields.password.isNotEmpty() ->
                 "${encode(fields.username)}:${encode(fields.password)}@"
@@ -90,7 +109,9 @@ object ProfileForm {
             else -> ""
         }
         val fragment = if (name.isNotBlank()) "#${encode(name.trim())}" else ""
-        return "${fields.scheme}://$userInfo$formattedHost:${fields.port}$fragment"
+        val link = "${fields.scheme}://$userInfo$formattedHost:${fields.port}$query$fragment"
+        require(parseNaive(link)?.host == formattedHost)
+        return link
     }
 
     /** Formats a Mieru JSON configuration nicely with 2-space indentation, or returns null if invalid. */
@@ -109,7 +130,7 @@ object ProfileForm {
             "${it.host}:${it.port} · $proto"
         }
         Protocol.SUDOKU -> runCatching {
-            val raw = Base64.getUrlDecoder().decode(profile.link.removePrefix("sudoku://"))
+            val raw = Base64.getUrlDecoder().decode(profile.link.substringBefore('#').removePrefix("sudoku://"))
             val obj = JSONObject(String(raw, Charsets.UTF_8))
             val host = obj.optString("h")
             val port = obj.optInt("p")

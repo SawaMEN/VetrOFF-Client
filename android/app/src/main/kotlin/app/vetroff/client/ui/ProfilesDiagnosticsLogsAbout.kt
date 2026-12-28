@@ -143,7 +143,7 @@ internal fun ProfilesScreen(
                     }
                 }
                 for (profile in group.profiles) {
-                    val selected = profile.id == state.profiles.selectedId
+                    val selected = profile.id == (state.activeProfileId ?: state.profiles.selectedId)
                     val region = ServerRegionDetector.detect(profile.name)
                     NativeSurface(Modifier.fillMaxWidth()) {
                         Row(
@@ -239,7 +239,7 @@ internal fun ProfileDetailsScreen(
         }
         val probe = state.probeResults[profile]
         val endpoint = remember(profile) { ProfileForm.endpointSummary(profile) }
-        val selected = state.profiles.selectedId == profile.id
+        val selected = (state.activeProfileId ?: state.profiles.selectedId) == profile.id
 
         Column(
             Modifier
@@ -471,7 +471,7 @@ internal fun DiagnosticsScreen(
             if (profile?.protocol == Protocol.VETROFF && !state.vetroffStatusJson.isNullOrBlank() && state.vetroffStatusJson != "{}") {
                 DiagCard("VetroffProxy AAR", state.vetroffStatusJson)
             }
-            if (profile != null && profile.protocol != Protocol.VETROFF) {
+            if (profile != null) {
                 NativeSurface(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(if (ru) "Интернет через активное ядро" else "Active core internet check", style = MaterialTheme.typography.titleSmall)

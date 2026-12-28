@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Bundle
 import app.vetroff.client.core.ChainConfig
 import app.vetroff.client.core.ConnectionStatus
+import app.vetroff.client.core.HysteriaTls
 import app.vetroff.client.core.Profile
 import app.vetroff.client.core.Protocol
 import app.vetroff.client.core.TrafficSample
@@ -20,6 +21,10 @@ internal object TunnelClient {
     var status = ConnectionStatus.IDLE
         private set
     var activeProfileId: String? = null
+        private set
+    var autoSampleAt = 0L
+        private set
+    var autoLatency = -1L
         private set
     var traffic: TrafficSample? = null
         private set
@@ -70,6 +75,8 @@ internal object TunnelClient {
         process = nextProcess
         status = ConnectionStatus.entries.firstOrNull { it.name == state.getString("status") } ?: ConnectionStatus.IDLE
         activeProfileId = state.getString("profile")
+        autoSampleAt = state.getLong("autoSampleAt")
+        autoLatency = state.getLong("autoLatency", -1L)
         appliedParameters = state.getString("appliedParameters")
         connectedSinceElapsed = state.getLong("connectedSince", 0L)
         vetroffStatusJson = state.getString("vetroffStatus")
@@ -103,7 +110,10 @@ internal object TunnelClient {
             .putExtra(TunnelService.PROFILE, profile.id)
             .putExtra("profileName", profile.name)
             .putExtra("protocol", profile.protocol.name)
-            .putExtra("link", app.vetroff.client.core.HysteriaTls.effectiveLink(profile))
+            .putExtra("link", if (profile.protocol == Protocol.VETROFF) profile.link.substringBefore('#') else HysteriaTls.effectiveLink(profile))
+            .putExtra("subscriptionId", profile.subscription)
+            .putExtra("chainEnabled", chain.enabled)
+            .putExtra("autoBalance", tunnel.autoBalance)
             .putExtra("hy2UpMbps", profile.hysteriaUpMbps ?: 0)
             .putExtra("hy2DownMbps", profile.hysteriaDownMbps ?: 0)
             .putExtra("include", routing.mode == AppRoutingMode.INCLUDE)
