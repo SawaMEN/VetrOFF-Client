@@ -1,6 +1,7 @@
 package app.vetroff.client.core
 
 fun main() {
+    connectionInfoRegression()
     val first = TrafficCounters(1000, 2000, 1000)
     val next = TrafficCounters(1500, 3000, 1500)
     check(next.sample(first) == TrafficSample(1500, 3000, 1000, 2000))

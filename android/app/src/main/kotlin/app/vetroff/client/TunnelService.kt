@@ -18,6 +18,9 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import app.vetroff.client.core.AutoBalance
 import app.vetroff.client.core.ConnectionStatus
+import app.vetroff.client.core.Inspection
+import app.vetroff.client.core.RatePoint
+import app.vetroff.client.core.appendSample
 import app.vetroff.client.core.Protocol
 import app.vetroff.client.core.RecoveryPolicy
 import app.vetroff.client.core.TrafficCounters
@@ -211,7 +214,8 @@ class TunnelService : VpnService() {
                 .addAddress(app.vetroff.client.core.TunnelRoutePlan.TUN_IPV4, 30).addRoute("0.0.0.0", 0)
             if (ipv6) builder.addAddress(app.vetroff.client.core.TunnelRoutePlan.TUN_IPV6, 64).addRoute("::", 0)
             // Omitting every IPv6 address, route and DNS server blocks that family for VPN apps.
-            if (!configureAppRouting(builder, request.include, request.apps)) {
+            val routedApps = configureAppRouting(builder, request.include, request.apps)
+            if (request.include && routedApps == 0) {
                 failTunnel("Для режима «Только выбранные через VPN» нет установленных приложений")
                 return
             }
@@ -223,10 +227,7 @@ class TunnelService : VpnService() {
                 socks = SocksTunnel.prepare(this, profile, request.chainExit, { childProcesses.add(it) }) { closing }
             }
             if (closing) return
-            val routes = app.vetroff.client.core.RouteExclusions.plan(
-                request.excludedRoutes, ipv6, dns,
-                android.os.Build.VERSION.SDK_INT >= 33, isLockdownEnabled,
-            )
+            val routes = plan.exclusions
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 routes.accepted.forEach { builder.excludeRoute(android.net.IpPrefix(it.address, it.length)) }
             }
@@ -290,6 +291,8 @@ class TunnelService : VpnService() {
                         if (routeWarnings.isNotEmpty()) append("\nПропущено: $routeWarnings")
                         append("\nЗапуск: ${readyAt - startedAt} мс")
                     }
+                    route = RouteSnapshot.capture(request, plan, dnsFilter, routedApps, readyAt - startedAt, lanActive)
+                    rateHistory = emptyList()
                     activeSocks = socks
                     activeSession = session
                     monitor = worker.scheduleWithFixedDelay(::checkSession, 1, 1, TimeUnit.SECONDS)
@@ -314,18 +317,18 @@ class TunnelService : VpnService() {
         }
     }
 
-    private fun configureAppRouting(builder: Builder, include: Boolean, apps: List<String>): Boolean {
+    private fun configureAppRouting(builder: Builder, include: Boolean, apps: List<String>): Int {
         if (!include) builder.addDisallowedApplication(packageName)
-        var added = false
+        var added = 0
         for (app in apps - packageName) {
             try {
                 if (include) builder.addAllowedApplication(app) else builder.addDisallowedApplication(app)
-                added = true
+                added++
             } catch (_: PackageManager.NameNotFoundException) {
                 // Apps can be removed between saving the list and starting the VPN.
             }
         }
-        return !include || added
+        return added
     }
 
     private fun refreshSystemPolicy() {
@@ -366,7 +369,9 @@ class TunnelService : VpnService() {
         }.getOrNull()
         if (totals != null) {
             val current = TrafficCounters(totals.first, totals.second, SystemClock.elapsedRealtime())
-            traffic = current.sample(previousTraffic)
+            val sample = current.sample(previousTraffic)
+            traffic = sample
+            rateHistory = rateHistory.appendSample(current.elapsedMillis, sample)
             previousTraffic = current
         }
     }
@@ -377,12 +382,23 @@ class TunnelService : VpnService() {
         if (observingNetworks && underlyingNetworks.isEmpty()) return
         val proxy = activeSocks
         val native = activeSession
+        // Latency under a manual transfer is not representative. Discard the whole
+        // comparison if a speed test overlaps any part of it.
+        var transfer: Long? = null
+        fun unaffected() = transfer == speedEpoch.get() && transfer?.rem(2L) == 0L
         balancer.schedule(current, delay, {
+            if (transfer == null) transfer = speedEpoch.get()
+            check(unaffected())
             proxy?.measureInternet() ?: checkNotNull(native).probeLatency()
-        }, { millis ->
+        }, sample@{ millis ->
+            if (!unaffected()) return@sample
             autoLatency = millis ?: -1L
             autoSampleAt = SystemClock.elapsedRealtime()
-        }) { next, healthy ->
+        }) done@{ next, healthy ->
+            if (!unaffected()) {
+                scheduleBalance(AutoBalance.RETRY_DELAY_SECONDS)
+                return@done
+            }
             val now = SystemClock.elapsedRealtime()
             val coolingDown = lastSwitchAt?.let { now - it < 60_000L } == true
             if (next != null && (!healthy || !coolingDown)) {
@@ -396,6 +412,8 @@ class TunnelService : VpnService() {
 
     private fun networkChanged() {
         if (closing) return
+        // Invalidate pending diagnostics even if the same core survives the handover.
+        if (status == ConnectionStatus.READY) revision++
         if (status == ConnectionStatus.READY && recoveryRequest?.settings?.autoBalance == true) {
             balancer.cancel()
             autoSampleAt = 0L
@@ -579,6 +597,8 @@ class TunnelService : VpnService() {
             activeSession = null
             autoSampleAt = 0L
             traffic = null
+            route = null
+            rateHistory = emptyList()
             appliedParameters = null
             connectedSinceElapsed = 0L
             vetroffStatusJson = null
@@ -621,6 +641,8 @@ class TunnelService : VpnService() {
             private set
         @Volatile var status = ConnectionStatus.IDLE
             private set
+        @Volatile private var rateHistory = emptyList<RatePoint>()
+        @Volatile private var route: Bundle? = null
         @Volatile private var appliedParameters: String? = null
         @Volatile private var connectedSinceElapsed = 0L
         @Volatile private var vetroffStatusJson: String? = null
@@ -634,30 +656,52 @@ class TunnelService : VpnService() {
         @Volatile private var activeSession: Session? = null
         @Volatile private var autoLatency = -1L
         @Volatile private var autoSampleAt = 0L
+        private val speedEpoch = java.util.concurrent.atomic.AtomicLong()
         private val processStartedAt = SystemClock.elapsedRealtimeNanos()
 
-        internal fun checkInternet(expected: Bundle): Bundle? {
+        internal fun checkInternet(expected: Bundle, kind: Inspection? = null): Bundle? {
             val expectedRevision = expected.getLong("revision", -1)
             if (expected.getLong("process", -1) != processStartedAt) return null
             if (status != ConnectionStatus.READY || revision != expectedRevision) return null
             val proxy = activeSocks
             val native = activeSession
             if (proxy == null && native == null) return Bundle().apply { putBoolean("unavailable", true) }
-            val millis = try {
-                (proxy?.measureInternet() ?: native?.probeLatency())?.takeIf { it in 1..7000 }
+            val result = Bundle()
+            val speedTest = kind == Inspection.DOWNLOAD || kind == Inspection.UPLOAD
+            val epoch = speedEpoch.get()
+            if (speedTest && (epoch % 2L != 0L || !speedEpoch.compareAndSet(epoch, epoch + 1))) return null
+            try {
+                if (kind == null) {
+                    (proxy?.measureInternet() ?: native?.probeLatency())?.takeIf { it in 1..7000 }
+                        ?.let { result.putLong("millis", it) }
+                } else {
+                    val key = kind.name.lowercase()
+                    result.putString("result", proxy?.inspect(key) ?: native?.inspect(key))
+                }
             } catch (_: Exception) {
-                null
+                result.clear()
             } catch (_: LinkageError) {
-                null
+                result.clear()
+            } finally {
+                if (speedTest) speedEpoch.incrementAndGet()
             }
             if (status != ConnectionStatus.READY || revision != expectedRevision ||
                 activeSocks !== proxy || activeSession !== native) return null
-            return Bundle().apply { millis?.let { putLong("millis", it) } }
+            return result
         }
 
         internal fun snapshot() = Bundle().apply {
             putString("status", status.name)
             putString("profile", activeProfileId)
+            putBundle("route", route)
+            val points = rateHistory
+            if (points.isNotEmpty()) putLongArray("rates", LongArray(points.size * 3).also { out ->
+                points.forEachIndexed { i, sample ->
+                    out[3 * i] = sample.elapsed
+                    out[3 * i + 1] = sample.down
+                    out[3 * i + 2] = sample.up
+                }
+            })
             putLong("autoSampleAt", autoSampleAt)
             putLong("autoLatency", autoLatency)
             putBoolean("handled", handled)

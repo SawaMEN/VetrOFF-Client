@@ -32,6 +32,8 @@ import app.vetroff.client.core.AppSettingsSnapshot
 import app.vetroff.client.core.ConnectionCheckHistory
 import app.vetroff.client.core.ConnectionCheckHistory.Outcome
 import app.vetroff.client.core.ConnectionCheckHistory.Scope
+import app.vetroff.client.core.ConnectionChecks
+import app.vetroff.client.core.Inspection
 import app.vetroff.client.core.ConnectionStatus
 import app.vetroff.client.core.IpRange
 import app.vetroff.client.core.LanProxyConfig
@@ -81,7 +83,7 @@ class MainActivity : ComponentActivity() {
     private var pendingConfigTarget: ShareTarget? = null
     private var pendingLogExport: String? = null
     private var pendingSettingsSecrets = false
-    private var internetSession: TunnelClient.Session? = null
+    private var inspectionSession: TunnelClient.Session? = null
     private var frozenLog: List<TunnelLog.Entry>? = null
 
     private val probeDelegate = lazy {
@@ -259,6 +261,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         screenStarted = false
+        // Never restore a revealed exit address from the background.
+        uiState = uiState.copy(checks = uiState.checks.copy(exit = null))
         handler.removeCallbacks(ticker)
         unregisterReceiver(events)
         super.onStop()
@@ -300,7 +304,9 @@ class MainActivity : ComponentActivity() {
             versionCode = info?.longVersionCode ?: 40L,
             profiles = pState,
             probeResults = if (probeDelegate.isInitialized()) serverProbes.results.toMap() else emptyMap(),
-            internetResult = uiState.internetResult.takeIf { internetSession == TunnelClient.readySession },
+            route = TunnelClient.route,
+            checks = if (inspectionSession == TunnelClient.readySession) uiState.checks else ConnectionChecks(),
+            rateHistory = TunnelClient.rateHistory,
             status = TunnelClient.status,
             activeProfileId = TunnelClient.activeProfileId,
             traffic = TunnelClient.traffic,
@@ -403,7 +409,7 @@ class MainActivity : ComponentActivity() {
         override fun exportSettingsBackup(includeSecrets: Boolean) = this@MainActivity.exportSettingsBackup(includeSecrets)
         override fun importSettingsBackup() = this@MainActivity.importSettingsBackup()
         override fun resetAllSettings() = this@MainActivity.resetAllSettings()
-        override fun checkActiveInternet() = this@MainActivity.checkActiveInternet()
+        override fun inspect(kind: Inspection) = this@MainActivity.inspect(kind)
         override fun clearCheckHistory() = this@MainActivity.clearCheckHistory()
         override fun shareDiagnosticReport() = this@MainActivity.shareDiagnosticReport()
         override fun toggleLogsPaused() = this@MainActivity.toggleLogsPaused()
@@ -854,23 +860,19 @@ class MainActivity : ComponentActivity() {
         syncState()
     }
 
-    private fun checkActiveInternet() {
+    private fun inspect(kind: Inspection) {
         val session = TunnelClient.readySession ?: return
-        val proto = uiState.activeOrSelectedProfile?.protocol ?: return
-        if (uiState.checkingInternet) return
-        internetSession = session
-        uiState = uiState.copy(checkingInternet = true, internetResult = ActiveInternetResult.Running)
+        if (uiState.checks.running != null || uiState.busy) return
+        inspectionSession = session
+        uiState = uiState.copy(checks = uiState.checks.start(kind))
         internetWorker.execute {
-            val result = TunnelClient.checkInternet(applicationContext, session)
+            val result = TunnelClient.inspect(applicationContext, session, kind)
             runOnUiThread {
-                if (isDestroyed || isFinishing) return@runOnUiThread
-                val valid = result.takeIf { TunnelClient.readySession == session }
-                uiState = uiState.copy(checkingInternet = false, internetResult = valid)
-                when (valid) {
-                    is ActiveInternetResult.Success -> recordCheck(proto, Scope.ACTIVE, Outcome.SUCCESS, valid.millis)
-                    ActiveInternetResult.Failed -> recordCheck(proto, Scope.ACTIVE, Outcome.FAILED)
-                    ActiveInternetResult.Unavailable -> recordCheck(proto, Scope.ACTIVE, Outcome.UNAVAILABLE)
-                    else -> Unit
+                if (isDestroyed || isFinishing || inspectionSession != session) return@runOnUiThread
+                TunnelClient.refresh(this)
+                if (TunnelClient.readySession == session) {
+                    val checks = uiState.checks.finish(kind, result)
+                    uiState = uiState.copy(checks = if (screenStarted) checks else checks.copy(exit = null))
                 }
                 syncState()
             }
@@ -884,12 +886,19 @@ class MainActivity : ComponentActivity() {
 
     private fun shareDiagnosticReport() {
         val profile = uiState.activeOrSelectedProfile
-        val report = listOf(
+        // Whitelist aggregate fields. Applied parameters include server names and DNS addresses.
+        val route = uiState.route
+        val probe = profile?.let { uiState.probeResults[it] }
+        val report = listOfNotNull(
             "VetrOFF Client ${uiState.versionName} (${uiState.versionCode}) · Android ${Build.VERSION.RELEASE}",
             "VPN · ${uiState.status.name}",
             "Network · ${uiState.networkStatusText}",
-            "Protocol · ${profile?.protocol?.label ?: "—"}",
-            "TUN · ${uiState.appliedParameters ?: "—"}",
+            "Protocol · ${route?.protocols ?: profile?.protocol?.label ?: "—"}",
+            route?.let { "TUN · MTU ${it.mtu}, IPv6 ${it.ipv6}, DNS filter ${it.filter}, exclusions ${it.excluded}" },
+            route?.let { "Auto ${it.auto}, recovery ${it.recover}, startup ${it.startup} ms" },
+            probe?.let { "HTTPS · ${ConnectionDiagnostics.probe(it, false)}" },
+            uiState.checks.download?.let { "Download · $it B/s" },
+            uiState.checks.upload?.let { "Upload · $it B/s" },
         ).joinToString("\n")
         shareText("VetrOFF Diagnostics", report)
     }

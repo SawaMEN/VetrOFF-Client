@@ -253,7 +253,7 @@ internal fun ProfileDetailsScreen(
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(profile.name, style = MaterialTheme.typography.titleLarge)
                     Text(profile.protocol.label + (endpoint?.let { " · $it" } ?: ""), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
-                    Text(ConnectionDiagnostics.probe(probe), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(ConnectionDiagnostics.probe(probe, ru), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         NativeButton(
@@ -447,6 +447,7 @@ internal fun DiagnosticsScreen(
     state: VetroffUiState,
     actions: VetroffActions,
     onOpenLogs: () -> Unit,
+    onOpenConnection: () -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -464,6 +465,7 @@ internal fun DiagnosticsScreen(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (state.status == ConnectionStatus.READY) ConnectionLink(state, ru, onOpenConnection)
             DiagCard(if (ru) "Состояние VPN" else "VPN state", state.status.name)
             DiagCard(if (ru) "Сеть Android" else "Android network", state.networkStatusText)
             DiagCard(if (ru) "Профиль" else "Profile", profile?.let { "${it.name} · ${it.protocol.label}" } ?: "—")
@@ -474,26 +476,10 @@ internal fun DiagnosticsScreen(
             if (profile != null) {
                 NativeSurface(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(if (ru) "Интернет через активное ядро" else "Active core internet check", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            if (state.status != ConnectionStatus.READY) (if (ru) "Подключите VPN" else "Connect VPN first")
-                            else ConnectionDiagnostics.internet(state.internetResult),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        NativeButton(
-                            onClick = actions::checkActiveInternet,
-                            enabled = state.status == ConnectionStatus.READY && !state.checkingInternet,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text(if (ru) "Проверить интернет через VPN" else "Test internet via VPN") }
-                    }
-                }
-            }
-            if (profile != null) {
-                NativeSurface(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(if (ru) "Тест выбранного сервера" else "Selected server probe", style = MaterialTheme.typography.titleSmall)
-                        Text(ConnectionDiagnostics.probe(state.probeResults[profile]), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (state.status == ConnectionStatus.READY) {
+                            if (ru) "Интернет через VPN" else "Internet via VPN"
+                        } else if (ru) "Тест выбранного сервера" else "Selected server probe", style = MaterialTheme.typography.titleSmall)
+                        Text(ConnectionDiagnostics.probe(state.probeResults[profile], ru), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         NativeOutlinedButton(
                             onClick = { if (state.probing) actions.cancelProbes() else actions.testServer(profile) },
                             modifier = Modifier.fillMaxWidth(),

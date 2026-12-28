@@ -88,6 +88,7 @@ internal fun HomeScreen(
     onOpenServersSheet: () -> Unit,
     onOpenQuickSettings: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    onOpenConnection: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenChain: () -> Unit,
 ) {
@@ -244,7 +245,7 @@ internal fun HomeScreen(
                         Row(
                             Modifier
                                 .clip(RoundedCornerShape(14.dp))
-                                .clickable(enabled = !state.probing) { actions.testServer(selected) }
+                                .clickable(enabled = !state.probing && state.checks.running == null) { actions.testServer(selected) }
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -274,29 +275,25 @@ internal fun HomeScreen(
                         }
                     }
 
-                    // Diagnostics / Status text button
-                    NativeTextButton(onClick = onOpenDiagnostics) {
-                        val healthText = when {
-                            state.status == ConnectionStatus.READY && state.lanActive ->
-                                if (ru) "Туннель активен · LAN порт ${state.lanConfig.port}"
-                                else "Tunnel active · LAN port ${state.lanConfig.port}"
-                            state.status == ConnectionStatus.READY ->
-                                if (ru) "Проверить соединение" else "Check connection"
-                            state.status == ConnectionStatus.FAILED ->
+                    if (state.status != ConnectionStatus.READY) {
+                        NativeTextButton(onClick = onOpenDiagnostics) {
+                            Text(if (state.status == ConnectionStatus.FAILED) {
                                 if (ru) "Открыть диагностику ошибки" else "Open error diagnostics"
-                            else ->
-                                if (ru) "Диагностика сети" else "Network diagnostics"
+                            } else if (ru) "Диагностика сети" else "Network diagnostics")
                         }
-                        Text(healthText, textAlign = TextAlign.Center)
                     }
+                }
+
+                if (state.status == ConnectionStatus.READY) {
+                    ConnectionLink(state, ru, onOpenConnection)
+                    Spacer(Modifier.height(12.dp))
                 }
 
                 // Active Server Footer Card (matches hiddify-app NativeActiveProxyFooter)
                 if (selected != null) {
                     HomeActiveServerFooter(
                         profile = selected,
-                        probe = state.probeResults[selected],
-                        probing = state.probing,
+                        probing = state.probing || state.checks.running != null,
                         chainSummary = state.chainSummary.takeIf { state.status == ConnectionStatus.READY },
                         ru = ru,
                         onOpenServers = onOpenServersSheet,
@@ -631,7 +628,6 @@ private fun ConnectionButtonCard(
 @Composable
 private fun HomeActiveServerFooter(
     profile: Profile,
-    probe: ServerProbeResult?,
     probing: Boolean,
     chainSummary: String?,
     ru: Boolean,
@@ -715,6 +711,7 @@ private fun HomeStatsCard(state: VetroffUiState, ru: Boolean) {
     val sample = state.traffic.takeIf { state.status == ConnectionStatus.READY }
     NativeSurface(Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (state.rateHistory.size >= 2) TrafficChart(state.rateHistory, ru)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val stacked = maxWidth < (280 * LocalDensity.current.fontScale).dp
                 if (stacked) {
@@ -771,7 +768,8 @@ private fun TrafficMetricBlock(
     val scheme = MaterialTheme.colorScheme
     Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(painterResource(icon), null, Modifier.size(18.dp), tint = scheme.primary)
+            Icon(painterResource(icon), null, Modifier.size(18.dp),
+                tint = if (icon == R.drawable.native_arrow_down) scheme.primary else scheme.tertiary)
             Text(label, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
         }
         Text(

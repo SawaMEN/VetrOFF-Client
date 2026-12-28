@@ -1,0 +1,284 @@
+package app.vetroff.client.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import app.vetroff.client.AppLocale
+import app.vetroff.client.ConnectionDiagnostics
+import app.vetroff.client.R
+import app.vetroff.client.core.ConnectionChecks
+import app.vetroff.client.core.ConnectionStatus
+import app.vetroff.client.core.ExitInfo
+import app.vetroff.client.core.Inspection
+import app.vetroff.client.core.RatePoint
+import app.vetroff.client.core.ServerProbeResult
+import app.vetroff.client.core.ServerRegionDetector
+import org.json.JSONObject
+import java.util.Locale
+
+private fun ExitInfo.location(ru: Boolean): String {
+    val region = country?.let {
+        val name = Locale("", it).getDisplayCountry(if (ru) Locale("ru") else Locale.ENGLISH)
+        "${ServerRegionDetector.flagEmoji(it)} $name"
+    }
+    return listOfNotNull(region, city).distinct().joinToString(" · ")
+}
+
+@Composable
+internal fun ConnectionLink(state: VetroffUiState, ru: Boolean, onClick: () -> Unit) {
+    val exit = state.checks.exit
+    val summary = when {
+        state.checks.running != null -> if (ru) "Выполняется проверка…" else "Checking…"
+        exit != null -> exit.location(ru).ifBlank { exit.maskedIp }
+        else -> if (ru) "Маршрут, IP выхода и тест скорости" else "Route, exit IP and speed test"
+    }
+    NativeSurface(Modifier.fillMaxWidth()) {
+        val title = if (ru) "Подключение" else "Connection"
+        NativeSettingsLink(
+            title = listOfNotNull(title, formatUptime(state.connectedSinceElapsed)).joinToString(" · "),
+            icon = R.drawable.privacy_route,
+            summary = summary,
+            onClick = onClick,
+        )
+    }
+}
+
+@Composable
+internal fun ConnectionSheet(
+    state: VetroffUiState,
+    actions: VetroffActions,
+    onServers: () -> Unit,
+    onDiagnostics: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val ru = AppLocale.isRussian(LocalContext.current)
+    val profile = state.activeOrSelectedProfile
+    val route = state.route
+    val probe = profile?.let { state.probeResults[it] }
+    val available = !state.busy && !state.probing && state.checks.running == null
+    NativeModalSheet(onDismissRequest = onDismiss, sheetMaxWidth = 540.dp) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(if (ru) "Подключение" else "Connection", style = MaterialTheme.typography.headlineSmall)
+            if (state.status != ConnectionStatus.READY || route == null) {
+                Text(if (ru) "Нет активного туннеля" else "No active tunnel")
+                NativeButton(onClick = onDiagnostics) { Text(if (ru) "Диагностика" else "Diagnostics") }
+                return@Column
+            }
+            val mode = if (route.auto) {
+                if (ru) "Автовыбор" else "Automatic"
+            } else if (ru) "Вручную" else "Manual"
+            Section(listOfNotNull(mode, formatUptime(state.connectedSinceElapsed)).joinToString(" · ")) {
+                Detail(if (ru) "Сеть устройства" else "Device network", state.networkStatusText)
+                Detail(if (route.exit != null) {
+                    if (ru) "Входной узел" else "Entry server"
+                } else if (ru) "Сервер" else "Server", route.entry)
+                route.exit?.let { Detail(if (ru) "Выходной узел" else "Exit server", it) }
+                Detail(if (ru) "Интернет через VPN" else "Internet via VPN", ConnectionDiagnostics.probe(probe, ru),
+                    error = probe == ServerProbeResult.Failed)
+                Note(if (ru) "Задержка до контрольного сайта через весь маршрут. Медиана трёх запросов после установки TLS."
+                    else "Delay through the entire route to a test site. Median of three requests after TLS setup.")
+                NativeOutlinedButton(
+                    onClick = { profile?.let(actions::testServer) },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = available && profile != null,
+                ) { Text(if (ru) "Проверить задержку" else "Test latency") }
+            }
+            ExitSection(state.checks, actions, available, ru)
+            SpeedSection(state.checks, actions, available, ru)
+            Section(if (ru) "Параметры туннеля" else "Tunnel settings") {
+                val family = if (route.ipv6) "IPv4 + IPv6" else "IPv4"
+                val network = if (route.tcpOnly) "$family · TCP only" else family
+                Detail("TUN", "$network · MTU ${route.mtu}")
+                Detail("DNS", route.dns)
+                fun enabled(on: Boolean) = if (ru) (if (on) "Вкл." else "Выкл.") else (if (on) "On" else "Off")
+                Detail(if (ru) "Фильтр DNS" else "DNS filter", enabled(route.filter))
+                val apps = when {
+                    route.include -> if (ru) "Через VPN · ${route.appCount}" else "Via VPN · ${route.appCount}"
+                    route.appCount > 0 -> if (ru) "В обход VPN · ${route.appCount}" else "Bypassing VPN · ${route.appCount}"
+                    else -> if (ru) "Все приложения" else "All apps"
+                }
+                Detail(if (ru) "Приложения" else "Apps", apps)
+                Detail(if (ru) "Исключения IP" else "IP exclusions", route.excluded.toString())
+                Detail(if (ru) "Автовосстановление" else "Auto recovery", enabled(route.recover))
+                if (route.lanPort > 0) Detail("LAN", "${route.lanPort}")
+                Detail(if (ru) "Запуск" else "Startup", if (ru) "${route.startup} мс" else "${route.startup} ms")
+                if (state.alwaysOn) Detail("Always-on VPN", enabled(true))
+                if (state.lockdown) Detail(if (ru) "Блокировка без VPN" else "Block without VPN", enabled(true))
+                NativeCounters(state.vetroffStatusJson, ru)
+            }
+            NativeSurface(Modifier.fillMaxWidth()) {
+                Column {
+                    NativeSettingsLink(if (ru) "Сменить сервер" else "Change server", R.drawable.settings_layers,
+                        onServers, enabled = !state.alwaysOn && !state.busy)
+                    NativeSettingsLink(if (ru) "Переподключиться" else "Reconnect", R.drawable.native_refresh,
+                        { onDismiss(); actions.reconnectActive() }, enabled = available && !state.alwaysOn && profile != null)
+                    NativeSettingsLink(if (ru) "Диагностика и журнал" else "Diagnostics and logs", R.drawable.home_health,
+                        onDiagnostics)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExitSection(checks: ConnectionChecks, actions: VetroffActions, available: Boolean, ru: Boolean) {
+    val exit = checks.exit
+    var reveal by remember(exit, checks.running == Inspection.EXIT) { mutableStateOf(false) }
+    Section(if (ru) "IP выхода" else "Exit IP") {
+        if (exit != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (reveal) exit.ip else exit.maskedIp, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                NativeTextButton(onClick = { reveal = !reveal }) {
+                    Text(if (reveal) (if (ru) "Скрыть" else "Hide") else (if (ru) "Показать" else "Show"))
+                }
+                if (reveal) IconButton(onClick = { actions.copySensitive("IP", exit.ip) }) {
+                    Icon(painterResource(R.drawable.native_clipboard), if (ru) "Копировать IP" else "Copy IP")
+                }
+            }
+            exit.location(ru).takeIf { it.isNotBlank() }?.let { Text(it) }
+            val network = listOfNotNull(exit.network, exit.asn?.let { "AS$it" }).joinToString(" · ")
+            if (network.isNotBlank()) Note(network)
+        }
+        Note(if (ru) "Запрос к Cloudflare через активный VPN. Местоположение определяется приблизительно по IP."
+            else "Queries Cloudflare through the active VPN. IP-based location is approximate.")
+        if (checks.failed == Inspection.EXIT) ErrorNote(ru)
+        NativeButton(onClick = { actions.inspect(Inspection.EXIT) }, modifier = Modifier.fillMaxWidth(), enabled = available) {
+            Text(when {
+                checks.running == Inspection.EXIT -> if (ru) "Запрашиваем IP…" else "Checking IP…"
+                exit != null -> if (ru) "Обновить IP" else "Refresh IP"
+                else -> if (ru) "Проверить IP выхода" else "Check exit IP"
+            })
+        }
+    }
+}
+
+@Composable
+private fun SpeedSection(checks: ConnectionChecks, actions: VetroffActions, available: Boolean, ru: Boolean) {
+    Section(if (ru) "Тест скорости" else "Speed test") {
+        Note(if (ru) "Каждый запуск передаёт 2 МиБ тестовых данных через VPN до Cloudflare. Результат зависит от маршрута."
+            else "Each test transfers 2 MiB via VPN to Cloudflare. Results depend on the route.")
+        for (kind in listOf(Inspection.DOWNLOAD, Inspection.UPLOAD)) {
+            val down = kind == Inspection.DOWNLOAD
+            val label = if (down) (if (ru) "Загрузка" else "Download") else (if (ru) "Отдача" else "Upload")
+            val rate = if (down) checks.download else checks.upload
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(label, style = MaterialTheme.typography.labelLarge)
+                    val value = when {
+                        checks.running == kind -> if (ru) "Измеряем…" else "Testing…"
+                        rate != null -> String.format(Locale.getDefault(), "%.2f", rate * 8.0 / 1_000_000) +
+                            (if (ru) " Мбит/с" else " Mbps")
+                        else -> "—"
+                    }
+                    Text(value, style = MaterialTheme.typography.titleMedium)
+                }
+                NativeOutlinedButton(onClick = { actions.inspect(kind) }, enabled = available) {
+                    Text(if (ru) "Старт" else "Start")
+                }
+            }
+            if (checks.failed == kind) ErrorNote(ru)
+        }
+    }
+}
+
+@Composable
+private fun NativeCounters(json: String?, ru: Boolean) {
+    val obj = remember(json) { json?.let { runCatching { JSONObject(it) }.getOrNull() } } ?: return
+    val transport = obj.optJSONObject("transport") ?: return
+    val details = listOf("transport", "security", "tls_backend", "browser_profile")
+        .mapNotNull { transport.optString(it).takeIf { value -> value.isNotBlank() } }
+    if (details.isNotEmpty()) Detail("VetroffProxy", details.joinToString(" · "))
+    if (obj.has("tcp_connections") && obj.has("udp_connections")) {
+        Detail(if (ru) "Соединения" else "Connections",
+            "TCP ${obj.optInt("tcp_connections")} · UDP ${obj.optInt("udp_connections")}")
+    }
+}
+
+@Composable
+private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun Detail(name: String, value: String, error: Boolean = false) {
+    Column {
+        Note(name)
+        Text(value, style = MaterialTheme.typography.bodyMedium,
+            color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+@Composable
+private fun Note(text: String) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun ErrorNote(ru: Boolean) {
+    Text(if (ru) "Не удалось выполнить тест. Проверьте задержку или повторите позже."
+        else "Test failed. Check latency or try again later.", color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+internal fun TrafficChart(points: List<RatePoint>, ru: Boolean) {
+    val scheme = MaterialTheme.colorScheme
+    val peak = points.maxOf { maxOf(it.down, it.up) }
+    val latest = points.last().elapsed
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Note(if (ru) "Последняя минута" else "Last minute")
+        Note((if (ru) "Пик " else "Peak ") + formatBytes(peak, ru) + if (ru) "/с" else "/s")
+    }
+    Canvas(Modifier.fillMaxWidth().height(64.dp)) {
+        val floor = size.height - 2.dp.toPx()
+        for (n in 0..2) {
+            val y = floor * n / 2
+            drawLine(scheme.outlineVariant.copy(alpha = 0.5f), Offset(0f, y), Offset(size.width, y))
+        }
+        for (down in listOf(true, false)) {
+            val color = if (down) scheme.primary else scheme.tertiary
+            var previous: Offset? = null
+            for (p in points) {
+                val value = if (down) p.down else p.up
+                val x = size.width * (1f - (latest - p.elapsed) / 60000f)
+                val y = floor * (1f - value.toFloat() / maxOf(1L, peak)) + 1.dp.toPx()
+                val current = Offset(x, y)
+                previous?.let { drawLine(color, it, current, 2.dp.toPx(), StrokeCap.Round) }
+                previous = current
+            }
+        }
+    }
+}

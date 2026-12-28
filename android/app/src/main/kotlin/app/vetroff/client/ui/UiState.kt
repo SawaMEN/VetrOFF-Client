@@ -2,7 +2,10 @@ package app.vetroff.client.ui
 
 import android.content.Context
 import android.os.SystemClock
-import app.vetroff.client.ActiveInternetResult
+import app.vetroff.client.RouteSnapshot
+import app.vetroff.client.core.ConnectionChecks
+import app.vetroff.client.core.Inspection
+import app.vetroff.client.core.RatePoint
 import app.vetroff.client.AppLanguage
 import app.vetroff.client.AppLocale
 import app.vetroff.client.AppRouting
@@ -117,8 +120,9 @@ internal data class VetroffUiState(
     val probing: Boolean = false,
     val probeCompleted: Int = 0,
     val probeTotal: Int = 0,
-    val internetResult: ActiveInternetResult? = null,
-    val checkingInternet: Boolean = false,
+    val route: RouteSnapshot? = null,
+    val checks: ConnectionChecks = ConnectionChecks(),
+    val rateHistory: List<RatePoint> = emptyList(),
     val networkStatusText: String = "",
     val checkHistory: List<ConnectionCheckHistory.Entry> = emptyList(),
     val logs: List<TunnelLog.Entry> = emptyList(),
@@ -194,7 +198,7 @@ internal interface VetroffActions {
     fun exportSettingsBackup(includeSecrets: Boolean)
     fun importSettingsBackup()
     fun resetAllSettings()
-    fun checkActiveInternet()
+    fun inspect(kind: Inspection)
     fun clearCheckHistory()
     fun shareDiagnosticReport()
     fun toggleLogsPaused()

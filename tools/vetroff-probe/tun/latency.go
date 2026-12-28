@@ -13,3 +13,11 @@ func (s *Session) ProbeLatency() (int64, error) {
 	}
 	return clientprobe.Probe(s.ctx, s.client.DialContext)
 }
+
+// Inspect uses the same running client and cancellation token as ProbeLatency.
+func (s *Session) Inspect(kind string) (string, error) {
+	if !s.Running() || s.client == nil {
+		return "", errors.New("no active VetroffProxy client")
+	}
+	return clientprobe.Inspect(s.ctx, s.client.DialContext, kind)
+}

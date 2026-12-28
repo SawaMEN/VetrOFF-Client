@@ -98,6 +98,11 @@ internal class SocksTunnel private constructor(private val directory: Path) : Au
             bridge?.TProxyIsRunning() == true &&
             relay?.running != false
 
+    fun inspect(kind: String): String {
+        val proxy = checkNotNull(core)
+        return com.vetroff.androidsdk.Androidsdk.inspectSocks(proxy.port.toLong(), USER, proxy.password, kind)
+    }
+
     fun measureInternet(): Long {
         val proxy = checkNotNull(core)
         return ServerLatency.measure(proxy.port, USER, proxy.password)

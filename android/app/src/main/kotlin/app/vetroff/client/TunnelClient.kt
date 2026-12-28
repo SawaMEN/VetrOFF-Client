@@ -11,6 +11,8 @@ import app.vetroff.client.core.ChainConfig
 import app.vetroff.client.core.ConnectionStatus
 import app.vetroff.client.core.HysteriaTls
 import app.vetroff.client.core.Profile
+import app.vetroff.client.core.Inspection
+import app.vetroff.client.core.RatePoint
 import app.vetroff.client.core.Protocol
 import app.vetroff.client.core.TrafficSample
 
@@ -25,6 +27,10 @@ internal object TunnelClient {
     var autoSampleAt = 0L
         private set
     var autoLatency = -1L
+        private set
+    var route: RouteSnapshot? = null
+        private set
+    var rateHistory: List<RatePoint> = emptyList()
         private set
     var traffic: TrafficSample? = null
         private set
@@ -47,12 +53,16 @@ internal object TunnelClient {
     val readySession: Session?
         get() = if (status == ConnectionStatus.READY) Session(process, revision) else null
 
+    private fun Session.token() = Bundle().also {
+        it.putLong("process", process)
+        it.putLong("revision", revision)
+    }
+
+    fun inspect(context: Context, session: Session, kind: Inspection): String? =
+        call(context, "inspect", session.token().apply { putString("kind", kind.name) })?.getString("result")
+
     fun checkInternet(context: Context, session: Session): ActiveInternetResult {
-        val token = Bundle().apply {
-            putLong("process", session.process)
-            putLong("revision", session.revision)
-        }
-        val result = call(context, "checkInternet", token) ?: return ActiveInternetResult.Unavailable
+        val result = call(context, "checkInternet", session.token()) ?: return ActiveInternetResult.Unavailable
         return when {
             result.getBoolean("unavailable") -> ActiveInternetResult.Unavailable
             result.containsKey("millis") -> ActiveInternetResult.Success(result.getLong("millis"))
@@ -75,6 +85,10 @@ internal object TunnelClient {
         process = nextProcess
         status = ConnectionStatus.entries.firstOrNull { it.name == state.getString("status") } ?: ConnectionStatus.IDLE
         activeProfileId = state.getString("profile")
+        if (changed || previous != status) route = state.getBundle("route")?.let(::RouteSnapshot)
+        rateHistory = state.getLongArray("rates")?.let { points ->
+            List(points.size / 3) { i -> RatePoint(points[3 * i], points[3 * i + 1], points[3 * i + 2]) }
+        }.orEmpty()
         autoSampleAt = state.getLong("autoSampleAt")
         autoLatency = state.getLong("autoLatency", -1L)
         appliedParameters = state.getString("appliedParameters")
@@ -198,6 +212,10 @@ class TunnelStateProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? = when (method) {
         "state" -> TunnelService.snapshot()
         "checkInternet" -> extras?.let { TunnelService.checkInternet(it) }
+        "inspect" -> extras?.let { token ->
+            val kind = Inspection.entries.firstOrNull { it.name == token.getString("kind") }
+            kind?.let { TunnelService.checkInternet(token, it) }
+        }
         "logs" -> Bundle().apply {
             val process = TunnelService.snapshot().getLong("process")
             val known = if (extras != null && extras.getLong("process") == process) extras.getLong("revision", -1) else -1L
