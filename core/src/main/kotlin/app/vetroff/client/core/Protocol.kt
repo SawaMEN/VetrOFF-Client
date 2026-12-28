@@ -14,14 +14,18 @@ enum class Protocol(val label: String) {
         if (value.isEmpty() || value.length > 65536) return false
         if (this == MIERU) return runCatching {
             val config = JSONObject(value)
-            config.getJSONArray("profiles").length() > 0 && config.getString("activeProfile").isNotEmpty()
+            val profiles = config.getJSONArray("profiles")
+            val active = config.getString("activeProfile")
+            active.isNotBlank() && (0 until profiles.length()).any {
+                val entry = profiles.getJSONObject(it)
+                entry.optString("profileName") == active && entry.getJSONArray("servers").length() > 0
+            }
         }.getOrDefault(false)
-        val uri = runCatching { URI.create(value) }.getOrNull() ?: return false
+        val uri = runCatching { URI.create(value.substringBefore('#')) }.getOrNull() ?: return false
         return when (this) {
             VETROFF -> value.startsWith("vetroff://") && value.length > "vetroff://".length
-            NAIVE -> uri.scheme in naiveSchemes && uri.host != null &&
-                uri.rawQuery == null && (uri.path.isEmpty() || uri.path == "/")
-            SUDOKU -> sudokuLink.matches(value)
+            NAIVE -> ProfileForm.parseNaive(value) != null
+            SUDOKU -> sudokuLink.matches(value.substringBefore('#'))
             HYSTERIA -> uri.scheme in hysteriaSchemes && !uri.rawAuthority.isNullOrEmpty()
             MIERU -> false
         }
@@ -29,11 +33,12 @@ enum class Protocol(val label: String) {
 
     fun upstreamUrl(value: String): String {
         val url = value.substringBefore('#')
-        return if (this == NAIVE) url.removePrefix("naive+") else url
+        if (this != NAIVE) return url
+        val fields = requireNotNull(ProfileForm.parseNaive(url))
+        return ProfileForm.buildNaive(fields).removePrefix("naive+")
     }
 
     companion object {
-        private val naiveSchemes = setOf("naive+https", "naive+quic", "https", "quic")
         private val hysteriaSchemes = setOf("hysteria2", "hy2")
         private val sudokuLink = Regex("sudoku://[A-Za-z0-9_-]+")
 

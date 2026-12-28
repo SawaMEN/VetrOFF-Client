@@ -16,7 +16,11 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import app.vetroff.client.core.AutoBalance
 import app.vetroff.client.core.ConnectionStatus
+import app.vetroff.client.core.Inspection
+import app.vetroff.client.core.RatePoint
+import app.vetroff.client.core.appendSample
 import app.vetroff.client.core.Protocol
 import app.vetroff.client.core.RecoveryPolicy
 import app.vetroff.client.core.TrafficCounters
@@ -36,6 +40,7 @@ class TunnelService : VpnService() {
         setContinueExistingPeriodicTasksAfterShutdownPolicy(false)
         removeOnCancelPolicy = true
     }
+    private val balancer = RouteBalancer(this)
     private var tun: ParcelFileDescriptor? = null
     private var session: Session? = null
     private var socks: SocksTunnel? = null
@@ -56,6 +61,7 @@ class TunnelService : VpnService() {
     private var recoveryRequest: TunnelRequest? = null
     private var everReady = false
     private var readyAt = 0L
+    private var lastSwitchAt: Long? = null
     private var attempts = 0
     private var cleaningForRecovery = false
     private var waitingForRecovery = false
@@ -192,7 +198,7 @@ class TunnelService : VpnService() {
                 try {
                     Androidsdk.validateLink(profile.link)
                 } catch (_: Exception) {
-                    failTunnel("VetroffProxy не принял профиль. Проверьте ссылку и параметры TLS.")
+                    failTunnel("VetroffProxy не принял профиль. Проверьте ссылку и параметры TLS.", request.settings.autoBalance)
                     return
                 }
             }
@@ -208,7 +214,8 @@ class TunnelService : VpnService() {
                 .addAddress(app.vetroff.client.core.TunnelRoutePlan.TUN_IPV4, 30).addRoute("0.0.0.0", 0)
             if (ipv6) builder.addAddress(app.vetroff.client.core.TunnelRoutePlan.TUN_IPV6, 64).addRoute("::", 0)
             // Omitting every IPv6 address, route and DNS server blocks that family for VPN apps.
-            if (!configureAppRouting(builder, request.include, request.apps)) {
+            val routedApps = configureAppRouting(builder, request.include, request.apps)
+            if (request.include && routedApps == 0) {
                 failTunnel("Для режима «Только выбранные через VPN» нет установленных приложений")
                 return
             }
@@ -220,10 +227,7 @@ class TunnelService : VpnService() {
                 socks = SocksTunnel.prepare(this, profile, request.chainExit, { childProcesses.add(it) }) { closing }
             }
             if (closing) return
-            val routes = app.vetroff.client.core.RouteExclusions.plan(
-                request.excludedRoutes, ipv6, dns,
-                android.os.Build.VERSION.SDK_INT >= 33, isLockdownEnabled,
-            )
+            val routes = plan.exclusions
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 routes.accepted.forEach { builder.excludeRoute(android.net.IpPrefix(it.address, it.length)) }
             }
@@ -244,7 +248,10 @@ class TunnelService : VpnService() {
                 failTunnel("Android не создал VPN-интерфейс")
                 return
             }
+            // During an automatic switch keep the old descriptor until Android replaces it.
+            val old = tun
             tun = descriptor
+            old?.close()
             if (closing) return
             if (profile.protocol == Protocol.VETROFF) {
                 session = Androidtun.start(profile.link, descriptor.fd, settings.mtu, settings.dns4, settings.dns6, settings.vetroffTcpOnly)
@@ -284,13 +291,17 @@ class TunnelService : VpnService() {
                         if (routeWarnings.isNotEmpty()) append("\nПропущено: $routeWarnings")
                         append("\nЗапуск: ${readyAt - startedAt} мс")
                     }
+                    route = RouteSnapshot.capture(request, plan, dnsFilter, routedApps, readyAt - startedAt, lanActive)
+                    rateHistory = emptyList()
                     activeSocks = socks
+                    activeSession = session
                     monitor = worker.scheduleWithFixedDelay(::checkSession, 1, 1, TimeUnit.SECONDS)
                     publish(ConnectionStatus.READY)
+                    scheduleBalance(2)
                     val notifText = if (request.dynamicNotification) {
                         val label = profile.name.ifBlank { profile.protocol.label }
-                        if (chainText != null) "$label → ${request.chainExit.protocol.label}"
-                        else "$label · ${profile.protocol.label}"
+                        val title = chainText ?: "$label · ${profile.protocol.label}"
+                        if (request.settings.autoBalance) "Авто · $title" else title
                     } else "VPN-интерфейс запущен"
                     getSystemService(NotificationManager::class.java)
                         .notify(NOTIFICATION_ID, notification(notifText))
@@ -306,18 +317,18 @@ class TunnelService : VpnService() {
         }
     }
 
-    private fun configureAppRouting(builder: Builder, include: Boolean, apps: List<String>): Boolean {
+    private fun configureAppRouting(builder: Builder, include: Boolean, apps: List<String>): Int {
         if (!include) builder.addDisallowedApplication(packageName)
-        var added = false
+        var added = 0
         for (app in apps - packageName) {
             try {
                 if (include) builder.addAllowedApplication(app) else builder.addDisallowedApplication(app)
-                added = true
+                added++
             } catch (_: PackageManager.NameNotFoundException) {
                 // Apps can be removed between saving the list and starting the VPN.
             }
         }
-        return !include || added
+        return added
     }
 
     private fun refreshSystemPolicy() {
@@ -358,13 +369,56 @@ class TunnelService : VpnService() {
         }.getOrNull()
         if (totals != null) {
             val current = TrafficCounters(totals.first, totals.second, SystemClock.elapsedRealtime())
-            traffic = current.sample(previousTraffic)
+            val sample = current.sample(previousTraffic)
+            traffic = sample
+            rateHistory = rateHistory.appendSample(current.elapsedMillis, sample)
             previousTraffic = current
+        }
+    }
+
+    private fun scheduleBalance(delay: Long) {
+        val current = recoveryRequest ?: return
+        if (!current.settings.autoBalance || closing || status != ConnectionStatus.READY) return
+        if (observingNetworks && underlyingNetworks.isEmpty()) return
+        val proxy = activeSocks
+        val native = activeSession
+        // Latency under a manual transfer is not representative. Discard the whole
+        // comparison if a speed test overlaps any part of it.
+        var transfer: Long? = null
+        fun unaffected() = transfer == speedEpoch.get() && transfer?.rem(2L) == 0L
+        balancer.schedule(current, delay, {
+            if (transfer == null) transfer = speedEpoch.get()
+            check(unaffected())
+            proxy?.measureInternet() ?: checkNotNull(native).probeLatency()
+        }, sample@{ millis ->
+            if (!unaffected()) return@sample
+            autoLatency = millis ?: -1L
+            autoSampleAt = SystemClock.elapsedRealtime()
+        }) done@{ next, healthy ->
+            if (!unaffected()) {
+                scheduleBalance(AutoBalance.RETRY_DELAY_SECONDS)
+                return@done
+            }
+            val now = SystemClock.elapsedRealtime()
+            val coolingDown = lastSwitchAt?.let { now - it < 60_000L } == true
+            if (next != null && (!healthy || !coolingDown)) {
+                lastSwitchAt = now
+                recover(if (healthy) "Автовыбор нашёл более быстрый сервер" else "Автовыбор нашёл доступный сервер", next)
+            } else {
+                scheduleBalance(if (healthy) AutoBalance.NORMAL_DELAY_SECONDS else AutoBalance.RETRY_DELAY_SECONDS)
+            }
         }
     }
 
     private fun networkChanged() {
         if (closing) return
+        // Invalidate pending diagnostics even if the same core survives the handover.
+        if (status == ConnectionStatus.READY) revision++
+        if (status == ConnectionStatus.READY && recoveryRequest?.settings?.autoBalance == true) {
+            balancer.cancel()
+            autoSampleAt = 0L
+            scheduleBalance(3)
+        }
         main.removeCallbacks(networkSettled)
         if (underlyingNetworks.isNotEmpty()) main.postDelayed(networkSettled, 1500L)
         if (waitingForRecovery) scheduleRecovery()
@@ -376,7 +430,7 @@ class TunnelService : VpnService() {
     private fun failTunnel(reason: String, recoverable: Boolean = false) {
         main.post {
             if (!closing && !cleaningForRecovery && !waitingForRecovery) {
-                if (recoverable && recoveryEnabled && everReady) recover(reason)
+                if (recoverable && recoveryEnabled && (everReady || recoveryRequest?.settings?.autoBalance == true)) recover(reason)
                 else {
                     TunnelLog.add(reason, TunnelLog.Level.ERROR, TunnelLog.Source.VPN)
                     stopTunnel(ConnectionStatus.FAILED)
@@ -385,25 +439,27 @@ class TunnelService : VpnService() {
         }
     }
 
-    private fun recover(reason: String) {
+    private fun recover(reason: String, replacement: TunnelRequest? = null) {
         if (closing || cleaningForRecovery || waitingForRecovery) return
         if (status == ConnectionStatus.READY && RecoveryPolicy.canReset(SystemClock.elapsedRealtime() - readyAt)) attempts = 0
-        TunnelLog.add(reason, TunnelLog.Level.ERROR, TunnelLog.Source.VPN)
-        if (attempts >= RecoveryPolicy.MAX_RETRIES || recoveryRequest == null) {
+        TunnelLog.add(reason, if (replacement != null) TunnelLog.Level.INFO else TunnelLog.Level.ERROR, TunnelLog.Source.VPN)
+        if (replacement == null && (attempts >= RecoveryPolicy.MAX_RETRIES || recoveryRequest == null)) {
             TunnelLog.add("Лимит восстановления исчерпан", TunnelLog.Level.ERROR, TunnelLog.Source.VPN)
             stopTunnel(ConnectionStatus.FAILED)
             return
         }
         cleaningForRecovery = true
+        balancer.cancel()
+        val retainTun = recoveryRequest?.settings?.autoBalance == true
         monitor?.cancel(false)
         pendingNetworkUpdate?.cancel(false)
         main.removeCallbacks(retry)
         publish(ConnectionStatus.STARTING)
         getSystemService(NotificationManager::class.java)
-            .notify(NOTIFICATION_ID, notification("Восстановление VPN…"))
+            .notify(NOTIFICATION_ID, notification(if (replacement == null) "Восстановление VPN…" else "Смена сервера…"))
         main.postDelayed(stopDeadline, STOP_TIMEOUT_MS)
         worker.execute {
-            val cleaned = closeTunnel()
+            val cleaned = closeTunnel(keepInterface = retainTun)
             previousTraffic = null
             main.post {
                 if (closing) return@post
@@ -413,8 +469,12 @@ class TunnelService : VpnService() {
                     forceStop()
                     return@post
                 }
-                waitingForRecovery = true
-                scheduleRecovery()
+                if (replacement != null) {
+                    startReplacement(replacement)
+                } else {
+                    waitingForRecovery = true
+                    scheduleRecovery()
+                }
             }
         }
     }
@@ -442,13 +502,27 @@ class TunnelService : VpnService() {
         lostAllNetworks = false
         attempts++
         TunnelLog.add("Восстановление VPN: попытка $attempts из ${RecoveryPolicy.MAX_RETRIES}", TunnelLog.Level.INFO, TunnelLog.Source.VPN)
-        val request = recoveryRequest
+        val request = checkNotNull(recoveryRequest)
+        if (request.settings.autoBalance) {
+            balancer.schedule(request, 0, null, {}) { alternative, _ ->
+                if (!closing) startReplacement(alternative ?: request)
+            }
+        } else {
+            startup = worker.submit { startTunnel(request) }
+        }
+    }
+
+    private fun startReplacement(request: TunnelRequest) {
+        recoveryRequest = request
+        activeProfileId = request.profile.id
+        publish(ConnectionStatus.STARTING)
         startup = worker.submit { startTunnel(request) }
     }
 
     private fun stopTunnel(finalStatus: ConnectionStatus) {
         if (closing) return
         closing = true
+        balancer.close()
         main.removeCallbacks(retry)
         main.removeCallbacks(networkSettled)
         waitingForRecovery = false
@@ -487,13 +561,13 @@ class TunnelService : VpnService() {
         android.os.Process.killProcess(android.os.Process.myPid())
     }
 
-    private fun closeTunnel(): Boolean {
+    private fun closeTunnel(keepInterface: Boolean = false): Boolean {
         val socksClosed = runCatching { socks?.close() }.isSuccess
-        val deviceClosed = runCatching { tun?.close() }.isSuccess
+        val deviceClosed = keepInterface || runCatching { tun?.close() }.isSuccess
         val sessionClosed = runCatching { session?.stop() }.isSuccess
         session = null
         socks = null
-        tun = null
+        if (!keepInterface) tun = null
         if (socksClosed) childProcesses.clear()
         if (!socksClosed || !deviceClosed || !sessionClosed) {
             TunnelLog.add("Ядро или интерфейс VPN не подтвердили остановку", TunnelLog.Level.ERROR, TunnelLog.Source.VPN)
@@ -520,7 +594,11 @@ class TunnelService : VpnService() {
     private fun publish(value: ConnectionStatus) {
         if (value != ConnectionStatus.READY) {
             activeSocks = null
+            activeSession = null
+            autoSampleAt = 0L
             traffic = null
+            route = null
+            rateHistory = emptyList()
             appliedParameters = null
             connectedSinceElapsed = 0L
             vetroffStatusJson = null
@@ -563,6 +641,8 @@ class TunnelService : VpnService() {
             private set
         @Volatile var status = ConnectionStatus.IDLE
             private set
+        @Volatile private var rateHistory = emptyList<RatePoint>()
+        @Volatile private var route: Bundle? = null
         @Volatile private var appliedParameters: String? = null
         @Volatile private var connectedSinceElapsed = 0L
         @Volatile private var vetroffStatusJson: String? = null
@@ -573,25 +653,57 @@ class TunnelService : VpnService() {
         @Volatile private var handled = false
         @Volatile private var revision = 0L
         @Volatile private var activeSocks: SocksTunnel? = null
+        @Volatile private var activeSession: Session? = null
+        @Volatile private var autoLatency = -1L
+        @Volatile private var autoSampleAt = 0L
+        private val speedEpoch = java.util.concurrent.atomic.AtomicLong()
         private val processStartedAt = SystemClock.elapsedRealtimeNanos()
 
-        internal fun checkInternet(expected: Bundle): Bundle? {
+        internal fun checkInternet(expected: Bundle, kind: Inspection? = null): Bundle? {
             val expectedRevision = expected.getLong("revision", -1)
             if (expected.getLong("process", -1) != processStartedAt) return null
             if (status != ConnectionStatus.READY || revision != expectedRevision) return null
-            val proxy = activeSocks ?: return Bundle().apply { putBoolean("unavailable", true) }
-            val millis = try {
-                proxy.measureInternet()
+            val proxy = activeSocks
+            val native = activeSession
+            if (proxy == null && native == null) return Bundle().apply { putBoolean("unavailable", true) }
+            val result = Bundle()
+            val speedTest = kind == Inspection.DOWNLOAD || kind == Inspection.UPLOAD
+            val epoch = speedEpoch.get()
+            if (speedTest && (epoch % 2L != 0L || !speedEpoch.compareAndSet(epoch, epoch + 1))) return null
+            try {
+                if (kind == null) {
+                    (proxy?.measureInternet() ?: native?.probeLatency())?.takeIf { it in 1..7000 }
+                        ?.let { result.putLong("millis", it) }
+                } else {
+                    val key = kind.name.lowercase()
+                    result.putString("result", proxy?.inspect(key) ?: native?.inspect(key))
+                }
             } catch (_: Exception) {
-                null
+                result.clear()
+            } catch (_: LinkageError) {
+                result.clear()
+            } finally {
+                if (speedTest) speedEpoch.incrementAndGet()
             }
-            if (status != ConnectionStatus.READY || revision != expectedRevision || activeSocks !== proxy) return null
-            return Bundle().apply { millis?.let { putLong("millis", it) } }
+            if (status != ConnectionStatus.READY || revision != expectedRevision ||
+                activeSocks !== proxy || activeSession !== native) return null
+            return result
         }
 
         internal fun snapshot() = Bundle().apply {
             putString("status", status.name)
             putString("profile", activeProfileId)
+            putBundle("route", route)
+            val points = rateHistory
+            if (points.isNotEmpty()) putLongArray("rates", LongArray(points.size * 3).also { out ->
+                points.forEachIndexed { i, sample ->
+                    out[3 * i] = sample.elapsed
+                    out[3 * i + 1] = sample.down
+                    out[3 * i + 2] = sample.up
+                }
+            })
+            putLong("autoSampleAt", autoSampleAt)
+            putLong("autoLatency", autoLatency)
             putBoolean("handled", handled)
             putBoolean("alwaysOn", systemAlwaysOn)
             putBoolean("lockdown", systemLockdown)

@@ -73,6 +73,7 @@ internal fun VetroffApp(
     var addProfileOpen by rememberSaveable { mutableStateOf(false) }
     var profilesSheetOpen by rememberSaveable { mutableStateOf(false) }
     var serversSheetOpen by rememberSaveable { mutableStateOf(openServersInitially) }
+    var connectionOpen by rememberSaveable { mutableStateOf(false) }
     var quickSettingsOpen by rememberSaveable { mutableStateOf(false) }
 
     fun navigate(destination: String) {
@@ -129,6 +130,7 @@ internal fun VetroffApp(
                             onOpenServersSheet = { serversSheetOpen = true },
                             onOpenQuickSettings = { actions.refreshLanIp(); quickSettingsOpen = true },
                             onOpenDiagnostics = { navigate(PAGE_DIAGNOSTICS) },
+                            onOpenConnection = { connectionOpen = true },
                             onOpenAbout = { navigate(PAGE_ABOUT) },
                             onOpenChain = { navigate(PAGE_CHAIN) },
                         )
@@ -164,7 +166,7 @@ internal fun VetroffApp(
                         PAGE_INBOUND -> InboundScreen(state, actions, { navigate(PAGE_WIFI_GUIDE) }, ::goBack)
                         PAGE_WIFI_GUIDE -> WifiGuideScreen(state, actions, ::goBack)
                         PAGE_CHAIN -> ChainScreen(state, actions, ::goBack)
-                        PAGE_DIAGNOSTICS -> DiagnosticsScreen(state, actions, { navigate(PAGE_LOGS) }, ::goBack)
+                        PAGE_DIAGNOSTICS -> DiagnosticsScreen(state, actions, { navigate(PAGE_LOGS) }, { connectionOpen = true }, ::goBack)
                         PAGE_LOGS -> LogsScreen(state, actions, ::goBack)
                         PAGE_ABOUT -> AboutScreen(state, actions, ::goBack)
                     }
@@ -223,6 +225,13 @@ internal fun VetroffApp(
     }
 
     // Modal Bottom Sheets & Dialogs
+    if (connectionOpen) {
+        ConnectionSheet(state, actions,
+            onServers = { connectionOpen = false; serversSheetOpen = true },
+            onDiagnostics = { connectionOpen = false; navigate(PAGE_DIAGNOSTICS) },
+            onDismiss = { connectionOpen = false },
+        )
+    }
     if (addProfileOpen) {
         AddProfileSheet(state, actions) { addProfileOpen = false }
     }

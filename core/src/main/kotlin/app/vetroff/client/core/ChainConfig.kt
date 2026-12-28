@@ -37,7 +37,7 @@ object ChainConfig {
 
     private fun extractSudokuTarget(link: String): ExitTarget? = runCatching {
         if (!link.startsWith("sudoku://")) return null
-        val encoded = link.removePrefix("sudoku://")
+        val encoded = link.substringBefore('#').removePrefix("sudoku://")
         val raw = Base64.getUrlDecoder().decode(encoded)
         val obj = JSONObject(String(raw, Charsets.UTF_8))
         val host = obj.optString("h").trim()
@@ -74,7 +74,7 @@ object ChainConfig {
         require(socksPort in 1024..65535 && relayPort in 1024..65535)
         return when (exit.protocol) {
             Protocol.SUDOKU -> JSONObject()
-                .put("share", exit.link)
+                .put("share", exit.link.substringBefore('#'))
                 .put("port", socksPort)
                 .put("serverOverride", "${ProxyConfig.HOST}:$relayPort")
                 .toString()

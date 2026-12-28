@@ -36,7 +36,7 @@ internal object TunnelLog {
     private var revision = 0L
 
     private val credentialPattern = Regex(
-        """((?:vetroff|naive\+https|naive\+quic|https|quic|hysteria2|hy2|socks5?|http)://)[^\s"'<>@]+@""",
+        """((?:vetroff|mierus|naive|naive\+https|naive\+quic|https|quic|hysteria2|hy2|socks5?|http)://)[^\s"'<>@]+@""",
         RegexOption.IGNORE_CASE,
     )
     private val sudokuPattern = Regex("""sudoku://[A-Za-z0-9_-]+""", RegexOption.IGNORE_CASE)

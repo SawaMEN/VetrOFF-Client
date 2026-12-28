@@ -15,8 +15,18 @@ object ProxyConfig {
         require(port in 1024..65535)
         val address = "$HOST:$port"
         return when (profile.protocol) {
-            Protocol.NAIVE -> JSONObject().put("listen", "socks://$USER:$password@$address")
-                .put("proxy", profile.protocol.upstreamUrl(profile.link))
+            Protocol.NAIVE -> {
+                val fields = requireNotNull(ProfileForm.parseNaive(profile.link))
+                val tlsHost = fields.sni.ifEmpty { fields.host }
+                // Chromium uses the proxy URL hostname for certificate checks. Resolve only
+                // that hostname to the advertised address, without overriding destination DNS.
+                val url = ProfileForm.buildNaive(fields.copy(host = tlsHost, sni = "")).removePrefix("naive+")
+                JSONObject().put("listen", "socks://$USER:$password@$address").put("proxy", url).apply {
+                    if (!tlsHost.equals(fields.host, ignoreCase = true)) {
+                        put("host-resolver-rules", "MAP $tlsHost ${fields.host}")
+                    }
+                }
+            }
             Protocol.HYSTERIA -> {
                 val socks = JSONObject().put("listen", address).put("username", USER).put("password", password)
                 JSONObject().put("server", profile.protocol.upstreamUrl(HysteriaTls.effectiveLink(profile))).put("socks5", socks).apply {
@@ -28,7 +38,7 @@ object ProxyConfig {
                     }
                 }
             }
-            Protocol.SUDOKU -> JSONObject().put("share", profile.link).put("port", port)
+            Protocol.SUDOKU -> JSONObject().put("share", profile.link.substringBefore('#')).put("port", port)
             Protocol.MIERU -> {
                 val input = JSONObject(profile.link)
                 val auth = JSONObject().put("user", USER).put("password", password)

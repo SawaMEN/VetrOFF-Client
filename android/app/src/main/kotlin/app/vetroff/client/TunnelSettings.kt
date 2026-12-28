@@ -12,6 +12,7 @@ internal data class TunnelSettings(
     val autoRecover: Boolean = false,
     val ipv6: Boolean = true,
     val vetroffTcpOnly: Boolean = false,
+    val autoBalance: Boolean = false,
 ) {
     companion object {
         val MTU_RANGE = 1280..1500
@@ -39,6 +40,7 @@ internal class TunnelSettingsStore(context: Context) {
             preferences.getBoolean("autoRecover", false),
             preferences.getBoolean("ipv6", true),
             preferences.getBoolean("vetroffTcpOnly", false),
+            preferences.getBoolean("autoBalance", false),
         )
     }
 
@@ -120,6 +122,7 @@ internal class TunnelSettingsStore(context: Context) {
             .putBoolean("autoRecover", settings.autoRecover)
             .putBoolean("ipv6", settings.ipv6)
             .putBoolean("vetroffTcpOnly", settings.vetroffTcpOnly)
+            .putBoolean("autoBalance", settings.autoBalance)
             .apply()
     }
 

@@ -32,6 +32,10 @@ if [[ "${VETROFF_RUN_CORE_TESTS:-0}" == 1 ]]; then
     tests="$(mktemp -d "$cache/tests.XXXXXXXX")"
     trap 'rm -rf "$tests"' EXIT
     "$kotlin_home/bin/kotlinc" "$root/core/src/test/kotlin" -no-reflect -jvm-target 17 \
-        -classpath "$out:$json" -d "$tests/tests.jar"
-    "$kotlin_home/bin/kotlin" -classpath "$out:$json:$tests/tests.jar" app.vetroff.client.core.CoreRegressionKt
+        -Xfriend-paths="$out" -classpath "$out:$json" -d "$tests/tests.jar"
+    keytool -genkeypair -alias probe -keyalg EC -groupname secp256r1 -storetype PKCS12 \
+        -keystore "$tests/tls.p12" -storepass testonly -dname CN=probe.test -ext SAN=dns:probe.test -validity 1
+    "$kotlin_home/bin/kotlin" -J-Djavax.net.ssl.keyStore="$tests/tls.p12" -J-Djavax.net.ssl.keyStorePassword=testonly \
+        -J-Djavax.net.ssl.trustStore="$tests/tls.p12" -J-Djavax.net.ssl.trustStorePassword=testonly \
+        -classpath "$out:$json:$tests/tests.jar" app.vetroff.client.core.CoreRegressionKt
 fi
