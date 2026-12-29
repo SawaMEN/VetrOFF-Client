@@ -1,8 +1,11 @@
 package app.vetroff.client
 
 import android.content.Context
+import app.vetroff.client.core.AutoBalance
 import app.vetroff.client.core.DnsAddress
 import app.vetroff.client.core.LanProxyConfig
+import app.vetroff.client.core.Profile
+import app.vetroff.client.core.Profiles
 import app.vetroff.client.core.TrafficFilterState
 
 internal data class TunnelSettings(
@@ -12,7 +15,7 @@ internal data class TunnelSettings(
     val autoRecover: Boolean = false,
     val ipv6: Boolean = true,
     val vetroffTcpOnly: Boolean = false,
-    val autoBalance: Boolean = false,
+    val autoBalance: Boolean = true,
 ) {
     companion object {
         val MTU_RANGE = 1280..1500
@@ -40,8 +43,25 @@ internal class TunnelSettingsStore(context: Context) {
             preferences.getBoolean("autoRecover", false),
             preferences.getBoolean("ipv6", true),
             preferences.getBoolean("vetroffTcpOnly", false),
-            preferences.getBoolean("autoBalance", false),
+            preferences.getBoolean("autoBalance", default.autoBalance),
         )
+    }
+
+    fun setAutomatic(automatic: Boolean) {
+        preferences.edit().putBoolean("autoBalance", automatic).apply()
+    }
+
+    // In Auto the stored ID identifies the group. It need not be a valid entry for the current chain.
+    fun startProfile(state: Profiles, anchor: Profile? = state.selected, automatic: Boolean = read().autoBalance): Profile? {
+        anchor ?: return null
+        if (!automatic) return state.entries.firstOrNull { it.id == anchor.id && !it.removedFromSubscription }
+        val chain = chain()
+        val exit = if (chain.enabled) {
+            state.entries.firstOrNull { it.id == chain.exitProfileId && !it.removedFromSubscription } ?: return null
+        } else null
+        val eligible = AutoBalance.eligible(state.entries, anchor, exit, effectiveDnsFilterRules().isNotBlank(),
+            lanProxy().enabled, !read().ipv6)
+        return eligible.firstOrNull { it.id == anchor.id } ?: eligible.firstOrNull()
     }
 
     fun excludedRoutes(): List<app.vetroff.client.core.IpRange> = runCatching {

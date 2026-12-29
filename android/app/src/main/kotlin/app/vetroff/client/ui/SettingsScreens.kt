@@ -440,9 +440,6 @@ internal fun TunnelSettingsScreen(
 
                     HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
-                    AutoBalanceSwitch(state, actions, ru)
-                    HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-
                     NativeSwitchRow(
                         title = if (ru) "Автовосстановление VPN" else "VPN auto-recovery",
                         summary = if (ru) "До 4 попыток пересоздания туннеля после обрыва ядра или смены сети"
@@ -1037,22 +1034,4 @@ internal fun ChainScreen(
             dismissButton = { NativeTextButton(onClick = { pickExitDialog = false }) { Text(if (ru) "Закрыть" else "Close") } },
         )
     }
-}
-
-@Composable
-internal fun AutoBalanceSwitch(state: VetroffUiState, actions: VetroffActions, ru: Boolean) {
-    val settings = state.tunnelSettings
-    val local = state.activeOrSelectedProfile?.subscription.isNullOrEmpty()
-    val summary = when {
-        state.status.isActive && !settings.autoBalance -> if (ru) "Отключите VPN, чтобы включить автовыбор" else "Disconnect VPN to enable automatic selection"
-        local -> if (ru) "Сравнивать локальные профили и переключаться при сбое или меньшей задержке" else "Compare local profiles and switch on failure or lower latency"
-        else -> if (ru) "Сравнивать серверы текущей подписки и переключаться при сбое или меньшей задержке" else "Compare servers in this subscription and switch on failure or lower latency"
-    }
-    NativeSwitchRow(
-        title = if (ru) "Автовыбор сервера" else "Automatic server selection",
-        summary = summary,
-        icon = R.drawable.native_flash,
-        checked = settings.autoBalance,
-        enabled = state.editable,
-    ) { actions.saveTunnelSettings(settings.copy(autoBalance = it)) }
 }

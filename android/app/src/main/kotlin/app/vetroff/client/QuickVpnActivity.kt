@@ -53,9 +53,9 @@ class QuickVpnActivity : Activity() {
                     finish()
                     return
                 }
-                val selected = ProfileStore(this).read().selected?.takeUnless { it.removedFromSubscription }
+                val selected = TunnelSettingsStore(this).startProfile(ProfileStore(this).read())
                 if (selected == null) {
-                    Toast.makeText(this, "Сначала добавьте или выберите профиль", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Добавьте или выберите совместимый профиль", Toast.LENGTH_SHORT).show()
                     startActivity(Intent(this, MainActivity::class.java))
                     finish()
                     return
@@ -98,7 +98,7 @@ class QuickVpnActivity : Activity() {
             finish()
             return
         }
-        val profile = ProfileStore(this).read().selected
+        val profile = TunnelSettingsStore(this).startProfile(ProfileStore(this).read())
         if (profile == null || profile.id != profileId || profile.removedFromSubscription) {
             Toast.makeText(this, "Выбранный профиль изменился", Toast.LENGTH_SHORT).show()
             finish()

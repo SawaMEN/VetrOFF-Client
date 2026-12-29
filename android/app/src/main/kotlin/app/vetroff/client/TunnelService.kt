@@ -153,7 +153,7 @@ class TunnelService : VpnService() {
         val request = if (systemStart) null else intent?.let(TunnelRequest::parse)
         recoveryEnabled = request?.autoRecover == true
         recoveryRequest = request
-        activeProfileId = request?.profile?.id
+        activeProfileId = request?.takeUnless { it.settings.autoBalance }?.profile?.id
         publish(ConnectionStatus.STARTING)
         try {
             startForeground(NOTIFICATION_ID, notification("Запуск туннеля…"))
@@ -162,10 +162,10 @@ class TunnelService : VpnService() {
             stopTunnel(ConnectionStatus.FAILED)
             return START_NOT_STICKY
         }
-        startup = worker.submit {
-            if (!systemStart) {
-                startTunnel(request)
-            } else {
+        if (!systemStart) {
+            startInitial(request)
+        } else {
+            startup = worker.submit {
                 val selected = TunnelConfigProvider.selected(this)
                 main.post {
                     if (closing) return@post
@@ -181,13 +181,36 @@ class TunnelService : VpnService() {
                     }
                     recoveryEnabled = selected.autoRecover
                     recoveryRequest = selected
-                    activeProfileId = selected.profile.id
-                    publish(ConnectionStatus.STARTING)
-                    startup = worker.submit { startTunnel(selected) }
+                    startInitial(selected)
                 }
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun startInitial(request: TunnelRequest?) {
+        if (request == null || !request.settings.autoBalance) {
+            activeProfileId = request?.profile?.id
+            startup = worker.submit { startTunnel(request) }
+            return
+        }
+        if (prepare(this) != null) {
+            failTunnel("Нет разрешения Android на запуск VPN")
+            return
+        }
+        updateNotification("Автовыбор сервера…")
+        balancer.selectInitial(request) { selected, samples ->
+            if (closing) return@selectInitial
+            if (selected == null) {
+                failTunnel("Список доступных серверов изменился. Повторите подключение.")
+                return@selectInitial
+            }
+            activeProfileId = selected.profile.id
+            recoveryRequest = selected
+            recentLatencies = samples.filterKeys { it != selected.profile.id }
+                .mapValues { longArrayOf(SystemClock.elapsedRealtimeNanos(), it.value) }
+            startup = worker.submit { startTunnel(selected) }
+        }
     }
 
     private fun startTunnel(request: TunnelRequest?) {
@@ -306,7 +329,7 @@ class TunnelService : VpnService() {
                     activeSession = session
                     monitor = worker.scheduleWithFixedDelay(::checkSession, 1, 1, TimeUnit.SECONDS)
                     publish(ConnectionStatus.READY)
-                    scheduleBalance(0)
+                    scheduleBalance(0, recentLatencies.keys)
                     showConnectedNotification()
                 }
             }
@@ -379,7 +402,7 @@ class TunnelService : VpnService() {
         }
     }
 
-    private fun scheduleBalance(delay: Long) {
+    private fun scheduleBalance(delay: Long, justTested: Set<String> = emptySet()) {
         val current = recoveryRequest ?: return
         if (!current.settings.autoBalance || closing || status != ConnectionStatus.READY) return
         if (observingNetworks && underlyingNetworks.isEmpty()) return
@@ -401,7 +424,7 @@ class TunnelService : VpnService() {
             samples[id] = longArrayOf(SystemClock.elapsedRealtimeNanos(), millis ?: -1L)
             if (samples.size > AutoBalance.BATCH_SIZE + 1) samples.remove(samples.keys.first())
             recentLatencies = samples
-        }) done@{ next, healthy ->
+        }, justTested) done@{ next, healthy ->
             if (!unaffected()) {
                 scheduleBalance(AutoBalance.RETRY_DELAY_SECONDS)
                 return@done

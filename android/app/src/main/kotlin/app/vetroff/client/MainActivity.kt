@@ -52,6 +52,7 @@ import app.vetroff.client.core.SubscriptionImport
 import app.vetroff.client.core.SubscriptionInterval
 import app.vetroff.client.core.TrafficFilterState
 import app.vetroff.client.ui.AccentChoice
+import app.vetroff.client.ui.ConnectionChoice
 import app.vetroff.client.ui.ImportPreviewState
 import app.vetroff.client.ui.NativeBackground
 import app.vetroff.client.ui.PAGE_DIAGNOSTICS
@@ -388,8 +389,8 @@ class MainActivity : ComponentActivity() {
     private val actionsImpl = object : VetroffActions {
         override fun toggleConnection() = this@MainActivity.toggleConnection()
         override fun reconnectActive() = this@MainActivity.reconnectActive()
-        override fun selectProfile(profile: Profile) = this@MainActivity.selectProfile(profile)
-        override fun confirmReconnectSwitch(profile: Profile) = this@MainActivity.confirmReconnectSwitch(profile)
+        override fun selectProfile(profile: Profile, automatic: Boolean) = this@MainActivity.selectProfile(profile, automatic)
+        override fun confirmReconnectSwitch() = this@MainActivity.confirmReconnectSwitch()
         override fun dismissReconnectSwitch() = this@MainActivity.dismissReconnectSwitch()
         override fun saveManualProfile(existing: Profile?, name: String, protocol: Protocol, link: String) = this@MainActivity.saveManualProfile(existing, name, protocol, link)
         override fun deleteProfile(profile: Profile) = this@MainActivity.deleteProfile(profile)
@@ -483,36 +484,54 @@ class MainActivity : ComponentActivity() {
     private fun reconnectActive() {
         val active = uiState.activeOrSelectedProfile ?: return
         if (TunnelClient.status != ConnectionStatus.READY || uiState.alwaysOn) return
-        uiState = uiState.copy(pendingServerSwitch = active.id)
+        uiState = uiState.copy(pendingServerSwitch = ConnectionChoice(active, uiState.automatic))
         if (!requestStop()) uiState = uiState.copy(pendingServerSwitch = null)
     }
 
-    private fun selectProfile(profile: Profile) {
-        val state = profiles.read()
+    private fun resolveChoice(choice: ConnectionChoice): Profile? {
+        val profile = tunnelStore.startProfile(profiles.read(), choice.profile, choice.automatic)
+        if (profile == null) {
+            toast(tr("В этой группе нет совместимых серверов. Проверьте цепочку и настройки туннеля.",
+                "No compatible servers in this group. Check the chain and tunnel settings."))
+        }
+        return profile?.takeIf(::validChain)
+    }
+
+    private fun applyChoice(choice: ConnectionChoice): Profile? {
+        val profile = resolveChoice(choice) ?: return null
+        tunnelStore.setAutomatic(choice.automatic)
+        updateProfiles { it.copy(selectedId = profile.id) }
+        return profile
+    }
+
+    private fun selectProfile(profile: Profile, automatic: Boolean = false) {
+        if (uiState.busy) return
         TunnelClient.refresh(this)
-        if ((TunnelClient.activeProfileId ?: state.selectedId) == profile.id ||
-            state.entries.none { it.id == profile.id && !it.removedFromSubscription }) return
-        if (!validChain(profile)) return
+        if (if (automatic) uiState.isAutomaticGroup(profile) else uiState.isSelected(profile)) return
+        val choice = ConnectionChoice(profile, automatic)
         if (TunnelClient.alwaysOn && TunnelClient.status.isActive) {
             toast(tr("Сначала отключите постоянный VPN в настройках Android.", "Disable Always-on VPN in Android settings first."))
             return
         }
         when (TunnelClient.status) {
-            ConnectionStatus.IDLE, ConnectionStatus.FAILED -> updateProfiles { it.copy(selectedId = profile.id) }
-            ConnectionStatus.READY -> uiState = uiState.copy(pendingReconnectProfile = profile)
+            ConnectionStatus.IDLE, ConnectionStatus.FAILED -> applyChoice(choice)
+            ConnectionStatus.READY -> if (resolveChoice(choice) != null) uiState = uiState.copy(pendingReconnect = choice)
             else -> Unit
         }
     }
 
-    private fun confirmReconnectSwitch(profile: Profile) {
-        uiState = uiState.copy(pendingReconnectProfile = null)
+    private fun confirmReconnectSwitch() {
+        val choice = uiState.pendingReconnect ?: return
+        dismissReconnectSwitch()
+        TunnelClient.refresh(this)
         if (TunnelClient.status != ConnectionStatus.READY || uiState.pendingServerSwitch != null) return
-        uiState = uiState.copy(pendingServerSwitch = profile.id)
+        if (resolveChoice(choice) == null) return
+        uiState = uiState.copy(pendingServerSwitch = choice)
         if (!requestStop()) uiState = uiState.copy(pendingServerSwitch = null)
     }
 
     private fun dismissReconnectSwitch() {
-        uiState = uiState.copy(pendingReconnectProfile = null)
+        uiState = uiState.copy(pendingReconnect = null)
     }
 
     private fun completeServerSwitch(): Boolean {
@@ -520,9 +539,8 @@ class MainActivity : ComponentActivity() {
         if (TunnelClient.status.isActive) return false
         uiState = uiState.copy(pendingServerSwitch = null)
         if (TunnelClient.status != ConnectionStatus.IDLE) return false
-        if (profiles.read().entries.none { it.id == next && !it.removedFromSubscription }) return false
-        updateProfiles { it.copy(selectedId = next) }
-        requestVpn(next)
+        val selected = applyChoice(next) ?: return false
+        requestVpn(selected.id)
         return true
     }
 
@@ -549,8 +567,8 @@ class MainActivity : ComponentActivity() {
     private fun startTunnel() {
         val id = pendingProfileId ?: return
         pendingProfileId = null
-        val profile = profiles.read().entries.firstOrNull { it.id == id && !it.removedFromSubscription } ?: return
-        if (!validChain(profile)) return
+        val selected = profiles.read().selected?.takeIf { it.id == id } ?: return
+        val profile = resolveChoice(ConnectionChoice(selected, tunnelStore.read().autoBalance)) ?: return
         try {
             startForegroundService(TunnelClient.startIntent(this, profile))
             uiState = uiState.copy(launching = true)

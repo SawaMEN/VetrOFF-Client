@@ -6,15 +6,24 @@ object AutoBalance {
     const val NORMAL_DELAY_SECONDS = 60L
     const val RETRY_DELAY_SECONDS = 10L
 
-    fun candidates(profiles: List<Profile>, current: Profile, exit: Profile?, requireDnsFilter: Boolean,
-                   requireLan: Boolean, ipv4Only: Boolean): List<String> =
+    fun eligible(profiles: List<Profile>, current: Profile, exit: Profile?, requireDnsFilter: Boolean,
+                 requireLan: Boolean, ipv4Only: Boolean): List<Profile> =
         profiles.filter { candidate ->
-            !candidate.removedFromSubscription && candidate.id != current.id &&
+            !candidate.removedFromSubscription &&
                 candidate.subscription == current.subscription &&
                 (exit == null || ChainConfig.canChain(candidate, exit)) &&
                 (!requireDnsFilter || DnsFilterPolicy.supported(exit?.protocol ?: candidate.protocol)) &&
                 (!(requireLan || ipv4Only) || candidate.protocol != Protocol.VETROFF)
-        }.map { it.id }
+        }
+
+    fun candidates(profiles: List<Profile>, current: Profile, exit: Profile?, requireDnsFilter: Boolean,
+                   requireLan: Boolean, ipv4Only: Boolean): List<String> =
+        eligible(profiles, current, exit, requireDnsFilter, requireLan, ipv4Only)
+            .filterNot { it.id == current.id }.map { it.id }
+
+    /** A cold start has no working tunnel to protect, so rank by latency without hysteresis. */
+    fun <T : Any> initialOrder(measurements: List<Pair<T, Long?>>): List<T> =
+        measurements.sortedBy { (_, ms) -> ms?.takeIf { it in 1..7000 } ?: Long.MAX_VALUE }.map { it.first }
 
     /** Rotate a bounded batch so large subscriptions do not launch every core every minute. */
     fun batch(ids: List<String>, cursor: Int): List<String> =
