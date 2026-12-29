@@ -348,6 +348,15 @@ internal fun GeneralSettingsScreen(
                         onChange = actions::setReduceMotion,
                     )
                     HorizontalDivider(Modifier.padding(start = 74.dp), color = scheme.outlineVariant.copy(alpha = 0.4f))
+                    NativeSettingsLink(
+                        title = if (ru) "Уведомления VPN" else "VPN notifications",
+                        summary = if (state.notificationsEnabled) {
+                            if (ru) "Включены · Настройки Android" else "Enabled · Android settings"
+                        } else if (ru) "Выключены · Разрешить в Android" else "Off · Allow in Android",
+                        icon = R.drawable.native_shield,
+                        onClick = actions::openNotificationSettings,
+                    )
+                    HorizontalDivider(Modifier.padding(start = 74.dp), color = scheme.outlineVariant.copy(alpha = 0.4f))
                     NativeSwitchRow(
                         title = if (ru) "Динамическое уведомление" else "Dynamic notification",
                         summary = if (ru) "Показывать активный сервер и протокол" else "Show active server and protocol",

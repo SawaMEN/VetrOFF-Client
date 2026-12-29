@@ -106,6 +106,7 @@ internal data class VetroffUiState(
     val reduceMotion: Boolean = false,
     val haptics: Boolean = true,
     val dynamicNotification: Boolean = true,
+    val notificationsEnabled: Boolean = true,
     val subscriptionsAutoUpdate: Boolean = true,
     val releaseChannel: ReleaseChannel = ReleaseChannel.STABLE,
     val tunnelSettings: TunnelSettings = TunnelSettings.DEFAULT,
@@ -181,6 +182,7 @@ internal interface VetroffActions {
     fun setReduceMotion(enabled: Boolean)
     fun setHaptics(enabled: Boolean)
     fun setDynamicNotification(enabled: Boolean)
+    fun openNotificationSettings()
     fun setSubscriptionsAutoUpdate(enabled: Boolean)
     fun setReleaseChannel(channel: ReleaseChannel)
     fun saveTunnelSettings(settings: TunnelSettings)

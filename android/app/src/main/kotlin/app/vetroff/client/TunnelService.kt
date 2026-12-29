@@ -11,6 +11,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -104,7 +105,7 @@ class TunnelService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, "VPN", NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(VpnNotifications.CHANNEL, "VPN", NotificationManager.IMPORTANCE_LOW),
         )
         connectivity = getSystemService(ConnectivityManager::class.java)
         try {
@@ -123,6 +124,14 @@ class TunnelService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (closing) return START_NOT_STICKY
         refreshSystemPolicy()
+        if (intent?.action == REFRESH_NOTIFICATION) {
+            if (!ownsTunnel) stopSelf(startId)
+            else {
+                recoveryRequest = recoveryRequest?.copy(dynamicNotification = intent.getBooleanExtra("dynamicNotification", true))
+                if (status == ConnectionStatus.READY) showConnectedNotification()
+            }
+            return START_NOT_STICKY
+        }
         if (intent?.action == STOP) {
             if (systemAlwaysOn) {
                 TunnelLog.add("Отключение постоянного VPN выполняется в настройках Android", TunnelLog.Level.WARN, TunnelLog.Source.VPN)
@@ -298,13 +307,7 @@ class TunnelService : VpnService() {
                     monitor = worker.scheduleWithFixedDelay(::checkSession, 1, 1, TimeUnit.SECONDS)
                     publish(ConnectionStatus.READY)
                     scheduleBalance(2)
-                    val notifText = if (request.dynamicNotification) {
-                        val label = profile.name.ifBlank { profile.protocol.label }
-                        val title = chainText ?: "$label · ${profile.protocol.label}"
-                        if (request.settings.autoBalance) "Авто · $title" else title
-                    } else "VPN-интерфейс запущен"
-                    getSystemService(NotificationManager::class.java)
-                        .notify(NOTIFICATION_ID, notification(notifText))
+                    showConnectedNotification()
                 }
             }
         } catch (_: InterruptedException) {
@@ -455,8 +458,7 @@ class TunnelService : VpnService() {
         pendingNetworkUpdate?.cancel(false)
         main.removeCallbacks(retry)
         publish(ConnectionStatus.STARTING)
-        getSystemService(NotificationManager::class.java)
-            .notify(NOTIFICATION_ID, notification(if (replacement == null) "Восстановление VPN…" else "Смена сервера…"))
+        updateNotification(if (replacement == null) "Восстановление VPN…" else "Смена сервера…")
         main.postDelayed(stopDeadline, STOP_TIMEOUT_MS)
         worker.execute {
             val cleaned = closeTunnel(keepInterface = retainTun)
@@ -483,8 +485,7 @@ class TunnelService : VpnService() {
         main.removeCallbacks(retry)
         if (closing || !waitingForRecovery) return
         if (observingNetworks && underlyingNetworks.isEmpty()) {
-            getSystemService(NotificationManager::class.java)
-                .notify(NOTIFICATION_ID, notification("Ожидание сети…"))
+            updateNotification("Ожидание сети…")
             return
         }
         val delay = RecoveryPolicy.delayMillis(attempts)
@@ -620,13 +621,38 @@ class TunnelService : VpnService() {
         sendBroadcast(Intent(STATE_CHANGED).setPackage(packageName))
     }
 
+    private fun showConnectedNotification() {
+        val request = recoveryRequest ?: return
+        val profile = request.profile
+        val title = chainSummary ?: listOf(profile.name, profile.protocol.label).filter(String::isNotBlank).distinct().joinToString(" · ")
+        updateNotification(when {
+            !request.dynamicNotification -> "VPN подключён"
+            request.settings.autoBalance -> "Авто · $title"
+            else -> title
+        })
+    }
+
+    private fun updateNotification(message: String) {
+        try {
+            if (VpnNotifications.enabled(this)) {
+                getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(message))
+            }
+        } catch (_: SecurityException) {
+            // Permission may be revoked between checking it and posting the update.
+        }
+    }
+
     private fun notification(message: String): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = if (systemAlwaysOn) {
             PendingIntent.getActivity(this, 2, Intent(android.provider.Settings.ACTION_VPN_SETTINGS), PendingIntent.FLAG_IMMUTABLE)
         } else PendingIntent.getService(this, 1, Intent(this, TunnelService::class.java).setAction(STOP),
             PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, CHANNEL).setContentTitle("VetrOFF").setContentText(message)
+        return Notification.Builder(this, VpnNotifications.CHANNEL).setContentTitle("VetrOFF").setContentText(message)
+            .setCategory(Notification.CATEGORY_SERVICE).setOnlyAlertOnce(true).setShowWhen(false)
+            .apply {
+                if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            }
             .setSmallIcon(R.drawable.vetroff_notification).setOngoing(true).setContentIntent(open)
             .addAction(Notification.Action.Builder(null, if (systemAlwaysOn) "Настройки VPN" else "Отключить", stop).build()).build()
     }
@@ -634,6 +660,7 @@ class TunnelService : VpnService() {
     companion object {
         const val STATE_CHANGED = "app.vetroff.client.STATE_CHANGED"
         const val STOP = "app.vetroff.client.STOP"
+        const val REFRESH_NOTIFICATION = "app.vetroff.client.REFRESH_NOTIFICATION"
         const val PROFILE = "profile"
         @Volatile var traffic: TrafficSample? = null
             private set
@@ -722,7 +749,6 @@ class TunnelService : VpnService() {
             }
         }
 
-        private const val CHANNEL = "tunnel"
         private const val NOTIFICATION_ID = 1
         private const val STOP_TIMEOUT_MS = 8000L
     }

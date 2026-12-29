@@ -285,6 +285,11 @@ internal fun HomeScreen(
                 }
 
                 if (state.status == ConnectionStatus.READY) {
+                    if (!state.notificationsEnabled) {
+                        NativeTextButton(onClick = actions::openNotificationSettings) {
+                            Text(if (ru) "Включить уведомления VPN" else "Enable VPN notifications")
+                        }
+                    }
                     ConnectionLink(state, ru, onOpenConnection)
                     Spacer(Modifier.height(12.dp))
                 }

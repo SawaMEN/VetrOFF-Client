@@ -110,8 +110,12 @@ class MainActivity : ComponentActivity() {
     }
 
     // Activity Result launchers
+    private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        refreshNotificationState()
+        startTunnel()
+    }
     private val vpnPermissionLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        if (res.resultCode == RESULT_OK) startTunnel() else pendingProfileId = null
+        if (res.resultCode == RESULT_OK) prepareNotification() else pendingProfileId = null
     }
     private val qrScannerLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == RESULT_OK) res.data?.getStringExtra(QrScannerActivity.RESULT_QR)?.let(::importRawText)
@@ -194,6 +198,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingProfileId = savedInstanceState?.getString("pendingProfile")
         profiles = ProfileStore(this)
         tunnelStore = TunnelSettingsStore(this)
         syncState()
@@ -240,6 +245,30 @@ class MainActivity : ComponentActivity() {
         }
         if (savedInstanceState == null) {
             importShared(intent)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("pendingProfile", pendingProfileId)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshNotificationState()
+    }
+
+    private fun refreshNotificationState() {
+        val enabled = VpnNotifications.enabled(this)
+        if (enabled && !uiState.notificationsEnabled) refreshRunningNotification()
+        uiState = uiState.copy(notificationsEnabled = enabled)
+    }
+
+    private fun refreshRunningNotification() {
+        if (!TunnelClient.status.isActive) return
+        runCatching {
+            startService(Intent(this, TunnelService::class.java).setAction(TunnelService.REFRESH_NOTIFICATION)
+                .putExtra("dynamicNotification", uiState.dynamicNotification))
         }
     }
 
@@ -392,6 +421,16 @@ class MainActivity : ComponentActivity() {
         override fun setReduceMotion(enabled: Boolean) = this@MainActivity.setReduceMotion(enabled)
         override fun setHaptics(enabled: Boolean) = this@MainActivity.setHaptics(enabled)
         override fun setDynamicNotification(enabled: Boolean) = this@MainActivity.setDynamicNotification(enabled)
+        override fun openNotificationSettings() {
+            try {
+                startActivity(VpnNotifications.settings(this@MainActivity))
+            } catch (_: ActivityNotFoundException) {
+                runCatching {
+                    startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName")))
+                }.onFailure { toast(tr("Откройте настройки приложения в Android.", "Open app settings in Android.")) }
+            }
+        }
         override fun setSubscriptionsAutoUpdate(enabled: Boolean) = this@MainActivity.setSubscriptionsAutoUpdate(enabled)
         override fun setReleaseChannel(channel: ReleaseChannel) = this@MainActivity.setReleaseChannel(channel)
         override fun saveTunnelSettings(settings: TunnelSettings) = this@MainActivity.saveTunnelSettings(settings)
@@ -493,7 +532,11 @@ class MainActivity : ComponentActivity() {
     private fun requestVpn(id: String) {
         pendingProfileId = id
         val permission = VpnService.prepare(this)
-        if (permission == null) startTunnel() else vpnPermissionLauncher.launch(permission)
+        if (permission == null) prepareNotification() else vpnPermissionLauncher.launch(permission)
+    }
+
+    private fun prepareNotification() {
+        if (!VpnNotifications.requestOnce(this) { notificationPermissionLauncher.launch(it) }) startTunnel()
     }
 
     private fun startTunnel() {
@@ -783,6 +826,7 @@ class MainActivity : ComponentActivity() {
     private fun setDynamicNotification(enabled: Boolean) {
         display.edit().putBoolean("dynamicNotification", enabled).apply()
         syncState()
+        refreshRunningNotification()
     }
 
     private fun setSubscriptionsAutoUpdate(enabled: Boolean) {
