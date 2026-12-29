@@ -306,7 +306,7 @@ class TunnelService : VpnService() {
                     activeSession = session
                     monitor = worker.scheduleWithFixedDelay(::checkSession, 1, 1, TimeUnit.SECONDS)
                     publish(ConnectionStatus.READY)
-                    scheduleBalance(2)
+                    scheduleBalance(0)
                     showConnectedNotification()
                 }
             }
@@ -393,10 +393,14 @@ class TunnelService : VpnService() {
             if (transfer == null) transfer = speedEpoch.get()
             check(unaffected())
             proxy?.measureInternet() ?: checkNotNull(native).probeLatency()
-        }, sample@{ millis ->
+        }, sample@{ id, millis ->
             if (!unaffected()) return@sample
-            autoLatency = millis ?: -1L
-            autoSampleAt = SystemClock.elapsedRealtime()
+            // Only keep the most recent batch. Do not send links or credentials over IPC.
+            val samples = recentLatencies.toMutableMap()
+            samples.remove(id)
+            samples[id] = longArrayOf(SystemClock.elapsedRealtimeNanos(), millis ?: -1L)
+            if (samples.size > AutoBalance.BATCH_SIZE + 1) samples.remove(samples.keys.first())
+            recentLatencies = samples
         }) done@{ next, healthy ->
             if (!unaffected()) {
                 scheduleBalance(AutoBalance.RETRY_DELAY_SECONDS)
@@ -408,7 +412,10 @@ class TunnelService : VpnService() {
                 lastSwitchAt = now
                 recover(if (healthy) "Автовыбор нашёл более быстрый сервер" else "Автовыбор нашёл доступный сервер", next)
             } else {
-                scheduleBalance(if (healthy) AutoBalance.NORMAL_DELAY_SECONDS else AutoBalance.RETRY_DELAY_SECONDS)
+                val sampledAt = recentLatencies[current.profile.id]?.first()?.div(1_000_000L) ?: now
+                val elapsed = (now - sampledAt).coerceAtLeast(0L) / 1000
+                scheduleBalance(if (healthy) (AutoBalance.NORMAL_DELAY_SECONDS - elapsed).coerceAtLeast(1L)
+                    else AutoBalance.RETRY_DELAY_SECONDS)
             }
         }
     }
@@ -419,7 +426,7 @@ class TunnelService : VpnService() {
         if (status == ConnectionStatus.READY) revision++
         if (status == ConnectionStatus.READY && recoveryRequest?.settings?.autoBalance == true) {
             balancer.cancel()
-            autoSampleAt = 0L
+            recentLatencies = emptyMap()
             scheduleBalance(3)
         }
         main.removeCallbacks(networkSettled)
@@ -505,7 +512,7 @@ class TunnelService : VpnService() {
         TunnelLog.add("Восстановление VPN: попытка $attempts из ${RecoveryPolicy.MAX_RETRIES}", TunnelLog.Level.INFO, TunnelLog.Source.VPN)
         val request = checkNotNull(recoveryRequest)
         if (request.settings.autoBalance) {
-            balancer.schedule(request, 0, null, {}) { alternative, _ ->
+            balancer.schedule(request, 0, null, { _, _ -> }) { alternative, _ ->
                 if (!closing) startReplacement(alternative ?: request)
             }
         } else {
@@ -596,7 +603,7 @@ class TunnelService : VpnService() {
         if (value != ConnectionStatus.READY) {
             activeSocks = null
             activeSession = null
-            autoSampleAt = 0L
+            recentLatencies = emptyMap()
             traffic = null
             route = null
             rateHistory = emptyList()
@@ -681,8 +688,7 @@ class TunnelService : VpnService() {
         @Volatile private var revision = 0L
         @Volatile private var activeSocks: SocksTunnel? = null
         @Volatile private var activeSession: Session? = null
-        @Volatile private var autoLatency = -1L
-        @Volatile private var autoSampleAt = 0L
+        @Volatile private var recentLatencies = emptyMap<String, LongArray>()
         private val speedEpoch = java.util.concurrent.atomic.AtomicLong()
         private val processStartedAt = SystemClock.elapsedRealtimeNanos()
 
@@ -729,8 +735,9 @@ class TunnelService : VpnService() {
                     out[3 * i + 2] = sample.up
                 }
             })
-            putLong("autoSampleAt", autoSampleAt)
-            putLong("autoLatency", autoLatency)
+            putBundle("latencies", Bundle().apply {
+                recentLatencies.forEach { (id, sample) -> putLongArray(id, sample) }
+            })
             putBoolean("handled", handled)
             putBoolean("alwaysOn", systemAlwaysOn)
             putBoolean("lockdown", systemLockdown)

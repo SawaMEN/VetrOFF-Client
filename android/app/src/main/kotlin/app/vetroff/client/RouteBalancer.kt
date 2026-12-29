@@ -22,7 +22,7 @@ internal class RouteBalancer(private val context: Context) : AutoCloseable {
         current: TunnelRequest,
         delaySeconds: Long,
         active: (() -> Long)?,
-        onSample: (Long?) -> Unit,
+        onSample: (String, Long?) -> Unit,
         onDone: (TunnelRequest?, Boolean) -> Unit,
     ) {
         cancel()
@@ -48,7 +48,7 @@ internal class RouteBalancer(private val context: Context) : AutoCloseable {
                 val value = active?.let(::measure)
                 checkCurrent()
                 latency = value
-                main.post { if (generation == token) onSample(value) }
+                main.post { if (generation == token) onSample(current.profile.id, value) }
                 return value
             }
             val winner = try {
@@ -66,7 +66,10 @@ internal class RouteBalancer(private val context: Context) : AutoCloseable {
                             children.add(it)
                             checkCurrent()
                         }
-                    }.also { children.removeIf { !it.isAlive } }
+                    }.also { millis ->
+                        children.removeIf { !it.isAlive }
+                        main.post { if (generation == token) onSample(request.profile.id, millis) }
+                    }
                 }, ::sample)
                 checkCurrent()
                 // Invalidate a winner edited, removed or reassigned by a subscription refresh.

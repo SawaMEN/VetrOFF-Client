@@ -38,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -409,6 +410,10 @@ internal fun ServersSheet(
     val visible = remember(state.profiles.entries, search, state.serverOrder, state.probeResults, activeFilter) {
         listServers(state.profiles.entries, search, state.serverOrder, state.probeResults, activeFilter)
     }
+    DisposableEffect(actions, visible) {
+        actions.setVisibleServers(visible)
+        onDispose { actions.setVisibleServers(emptyList()) }
+    }
 
     NativeModalSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
@@ -533,7 +538,7 @@ internal fun ServersSheet(
                                         else -> scheme.error
                                     }
                                     Surface(shape = RoundedCornerShape(10.dp), color = tone.copy(alpha = 0.15f)) {
-                                        Text("${probe.millis} ms", Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tone)
+                                        Text(if (ru) "${probe.millis} мс" else "${probe.millis} ms", Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tone)
                                     }
                                 }
                                 ServerProbeResult.Running -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)

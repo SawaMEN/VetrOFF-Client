@@ -264,7 +264,10 @@ internal fun HomeScreen(
                                 }
                                 ServerProbeResult.Running -> (if (ru) "Проверка…" else "Testing…") to MaterialTheme.colorScheme.primary
                                 ServerProbeResult.Failed -> (if (ru) "Сбой проверки" else "Test failed") to MaterialTheme.colorScheme.error
-                                null -> (if (ru) "Проверить пинг · HTTPS" else "Test delay · HTTPS") to MaterialTheme.colorScheme.onSurfaceVariant
+                                null -> when {
+                                    state.status == ConnectionStatus.READY -> if (ru) "Проверка…" else "Testing…"
+                                    else -> if (ru) "Проверить пинг · HTTPS" else "Test delay · HTTPS"
+                                } to MaterialTheme.colorScheme.onSurfaceVariant
                             }
                             Text(
                                 delayText,

@@ -290,6 +290,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         screenStarted = false
+        if (probeDelegate.isInitialized()) serverProbes.pause()
         // Never restore a revealed exit address from the background.
         uiState = uiState.copy(checks = uiState.checks.copy(exit = null))
         handler.removeCallbacks(ticker)
@@ -326,7 +327,7 @@ class MainActivity : ComponentActivity() {
     private fun syncState() {
         val info = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
         val pState = profiles.read()
-        if (probeDelegate.isInitialized() || TunnelClient.autoSampleAt > 0) syncProbes(serverProbes, pState)
+        if (probeDelegate.isInitialized() || TunnelClient.readySession != null) syncProbes(serverProbes, pState)
         val logs = frozenLog ?: TunnelClient.logs(this)
         uiState = uiState.copy(
             versionName = info?.versionName ?: "1.0.0",
@@ -369,13 +370,16 @@ class MainActivity : ComponentActivity() {
             bundledCores = uiState.bundledCores.ifEmpty { AppUpdates.bundledCores(this) },
             licenses = uiState.licenses.ifEmpty { AppUpdates.licenses(this) },
         )
+        if (screenStarted && TunnelClient.readySession != null && !uiState.busy && uiState.checks.running == null) {
+            serverProbes.refreshIfDue()
+        }
     }
 
     private fun publishProbeState() {
         if (!probeDelegate.isInitialized()) return
         uiState = uiState.copy(
             probeResults = serverProbes.results.toMap(),
-            probing = serverProbes.isTesting,
+            probing = serverProbes.manualTestRunning,
             probeCompleted = serverProbes.completed,
             probeTotal = serverProbes.total,
         )
@@ -412,6 +416,9 @@ class MainActivity : ComponentActivity() {
         override fun exportConfigurationToFile(target: ShareTarget) = this@MainActivity.exportConfigurationToFile(target)
         override fun testServer(profile: Profile) = this@MainActivity.testServer(profile)
         override fun testServers(profiles: List<Profile>) = this@MainActivity.testServers(profiles)
+        override fun setVisibleServers(profiles: List<Profile>) {
+            serverProbes.visibleServers = profiles
+        }
         override fun cancelProbes() = this@MainActivity.cancelProbes()
         override fun chooseFastestServer(candidates: List<Profile>) = this@MainActivity.chooseFastestServer(candidates)
         override fun setServerOrder(order: ServerOrder) = this@MainActivity.setServerOrder(order)
@@ -906,7 +913,8 @@ class MainActivity : ComponentActivity() {
 
     private fun inspect(kind: Inspection) {
         val session = TunnelClient.readySession ?: return
-        if (uiState.checks.running != null || uiState.busy) return
+        if (uiState.checks.running != null || uiState.busy || uiState.probing) return
+        serverProbes.pause()
         inspectionSession = session
         uiState = uiState.copy(checks = uiState.checks.start(kind))
         internetWorker.execute {

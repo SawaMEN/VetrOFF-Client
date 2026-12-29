@@ -173,6 +173,7 @@ internal interface VetroffActions {
     fun exportConfigurationToFile(target: ShareTarget)
     fun testServer(profile: Profile)
     fun testServers(profiles: List<Profile>)
+    fun setVisibleServers(profiles: List<Profile>)
     fun cancelProbes()
     fun chooseFastestServer(candidates: List<Profile>)
     fun setServerOrder(order: ServerOrder)
