@@ -143,7 +143,7 @@ internal fun ProfilesScreen(
                     }
                 }
                 for (profile in group.profiles) {
-                    val selected = profile.id == (state.activeProfileId ?: state.profiles.selectedId)
+                    val selected = state.isSelected(profile)
                     val region = ServerRegionDetector.detect(profile.name)
                     NativeSurface(Modifier.fillMaxWidth()) {
                         Row(
@@ -162,7 +162,11 @@ internal fun ProfilesScreen(
                             }
                             Column(Modifier.weight(1f)) {
                                 Text(profile.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val marker = if (selected) (if (ru) " · Выбран" else " · Selected") else ""
+                                val marker = when {
+                                    selected -> if (ru) " · Выбран" else " · Selected"
+                                    profile.id == state.activeProfileId -> if (ru) " · Активен (авто)" else " · Active (auto)"
+                                    else -> ""
+                                }
                                 Text(profile.protocol.label + marker, style = MaterialTheme.typography.bodySmall, color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Icon(painterResource(R.drawable.native_chevron), null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -239,7 +243,7 @@ internal fun ProfileDetailsScreen(
         }
         val probe = state.probeResults[profile]
         val endpoint = remember(profile) { ProfileForm.endpointSummary(profile) }
-        val selected = (state.activeProfileId ?: state.profiles.selectedId) == profile.id
+        val selected = state.isSelected(profile)
 
         Column(
             Modifier

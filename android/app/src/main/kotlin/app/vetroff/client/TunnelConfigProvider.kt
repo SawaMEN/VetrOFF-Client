@@ -16,7 +16,7 @@ class TunnelConfigProvider : ContentProvider() {
         val app = context ?: return null
         val state = ProfileStore(app).read()
         val profile = when (method) {
-            "selected" -> state.selected
+            "selected" -> TunnelSettingsStore(app).startProfile(state)
             "candidate" -> state.entries.firstOrNull { it.id == arg }
             "pool" -> {
                 val current = state.entries.firstOrNull { it.id == arg } ?: return null
@@ -58,7 +58,7 @@ class TunnelConfigProvider : ContentProvider() {
             val extras = call(context, "candidate", id) ?: return null
             val next = TunnelRequest.parse(android.content.Intent().putExtras(extras)) ?: return null
             return next.takeIf {
-                it.settings.autoBalance && it.profile.id == id && id != current.profile.id &&
+                it.settings.autoBalance && it.profile.id == id &&
                     it.profile.subscription == current.profile.subscription && it.chainExit == current.chainExit &&
                     it.include == current.include && it.apps == current.apps && it.excludedRoutes == current.excludedRoutes &&
                     it.dnsFilterRules == current.dnsFilterRules && it.lanConfig == current.lanConfig

@@ -52,6 +52,7 @@ import app.vetroff.client.core.SubscriptionImport
 import app.vetroff.client.core.SubscriptionInterval
 import app.vetroff.client.core.TrafficFilterState
 import app.vetroff.client.ui.AccentChoice
+import app.vetroff.client.ui.ConnectionChoice
 import app.vetroff.client.ui.ImportPreviewState
 import app.vetroff.client.ui.NativeBackground
 import app.vetroff.client.ui.PAGE_DIAGNOSTICS
@@ -110,8 +111,12 @@ class MainActivity : ComponentActivity() {
     }
 
     // Activity Result launchers
+    private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        refreshNotificationState()
+        startTunnel()
+    }
     private val vpnPermissionLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        if (res.resultCode == RESULT_OK) startTunnel() else pendingProfileId = null
+        if (res.resultCode == RESULT_OK) prepareNotification() else pendingProfileId = null
     }
     private val qrScannerLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == RESULT_OK) res.data?.getStringExtra(QrScannerActivity.RESULT_QR)?.let(::importRawText)
@@ -194,6 +199,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingProfileId = savedInstanceState?.getString("pendingProfile")
         profiles = ProfileStore(this)
         tunnelStore = TunnelSettingsStore(this)
         syncState()
@@ -243,6 +249,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("pendingProfile", pendingProfileId)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshNotificationState()
+    }
+
+    private fun refreshNotificationState() {
+        val enabled = VpnNotifications.enabled(this)
+        if (enabled && !uiState.notificationsEnabled) refreshRunningNotification()
+        uiState = uiState.copy(notificationsEnabled = enabled)
+    }
+
+    private fun refreshRunningNotification() {
+        if (!TunnelClient.status.isActive) return
+        runCatching {
+            startService(Intent(this, TunnelService::class.java).setAction(TunnelService.REFRESH_NOTIFICATION)
+                .putExtra("dynamicNotification", uiState.dynamicNotification))
+        }
+    }
+
     override fun onStart() {
         super.onStart()
         screenStarted = true
@@ -261,6 +291,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         screenStarted = false
+        if (probeDelegate.isInitialized()) serverProbes.pause()
         // Never restore a revealed exit address from the background.
         uiState = uiState.copy(checks = uiState.checks.copy(exit = null))
         handler.removeCallbacks(ticker)
@@ -297,7 +328,7 @@ class MainActivity : ComponentActivity() {
     private fun syncState() {
         val info = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
         val pState = profiles.read()
-        if (probeDelegate.isInitialized() || TunnelClient.autoSampleAt > 0) syncProbes(serverProbes, pState)
+        if (probeDelegate.isInitialized() || TunnelClient.readySession != null) syncProbes(serverProbes, pState)
         val logs = frozenLog ?: TunnelClient.logs(this)
         uiState = uiState.copy(
             versionName = info?.versionName ?: "1.0.0",
@@ -340,13 +371,16 @@ class MainActivity : ComponentActivity() {
             bundledCores = uiState.bundledCores.ifEmpty { AppUpdates.bundledCores(this) },
             licenses = uiState.licenses.ifEmpty { AppUpdates.licenses(this) },
         )
+        if (screenStarted && TunnelClient.readySession != null && !uiState.busy && uiState.checks.running == null) {
+            serverProbes.refreshIfDue()
+        }
     }
 
     private fun publishProbeState() {
         if (!probeDelegate.isInitialized()) return
         uiState = uiState.copy(
             probeResults = serverProbes.results.toMap(),
-            probing = serverProbes.isTesting,
+            probing = serverProbes.manualTestRunning,
             probeCompleted = serverProbes.completed,
             probeTotal = serverProbes.total,
         )
@@ -355,8 +389,8 @@ class MainActivity : ComponentActivity() {
     private val actionsImpl = object : VetroffActions {
         override fun toggleConnection() = this@MainActivity.toggleConnection()
         override fun reconnectActive() = this@MainActivity.reconnectActive()
-        override fun selectProfile(profile: Profile) = this@MainActivity.selectProfile(profile)
-        override fun confirmReconnectSwitch(profile: Profile) = this@MainActivity.confirmReconnectSwitch(profile)
+        override fun selectProfile(profile: Profile, automatic: Boolean) = this@MainActivity.selectProfile(profile, automatic)
+        override fun confirmReconnectSwitch() = this@MainActivity.confirmReconnectSwitch()
         override fun dismissReconnectSwitch() = this@MainActivity.dismissReconnectSwitch()
         override fun saveManualProfile(existing: Profile?, name: String, protocol: Protocol, link: String) = this@MainActivity.saveManualProfile(existing, name, protocol, link)
         override fun deleteProfile(profile: Profile) = this@MainActivity.deleteProfile(profile)
@@ -383,6 +417,9 @@ class MainActivity : ComponentActivity() {
         override fun exportConfigurationToFile(target: ShareTarget) = this@MainActivity.exportConfigurationToFile(target)
         override fun testServer(profile: Profile) = this@MainActivity.testServer(profile)
         override fun testServers(profiles: List<Profile>) = this@MainActivity.testServers(profiles)
+        override fun setVisibleServers(profiles: List<Profile>) {
+            serverProbes.visibleServers = profiles
+        }
         override fun cancelProbes() = this@MainActivity.cancelProbes()
         override fun chooseFastestServer(candidates: List<Profile>) = this@MainActivity.chooseFastestServer(candidates)
         override fun setServerOrder(order: ServerOrder) = this@MainActivity.setServerOrder(order)
@@ -392,6 +429,16 @@ class MainActivity : ComponentActivity() {
         override fun setReduceMotion(enabled: Boolean) = this@MainActivity.setReduceMotion(enabled)
         override fun setHaptics(enabled: Boolean) = this@MainActivity.setHaptics(enabled)
         override fun setDynamicNotification(enabled: Boolean) = this@MainActivity.setDynamicNotification(enabled)
+        override fun openNotificationSettings() {
+            try {
+                startActivity(VpnNotifications.settings(this@MainActivity))
+            } catch (_: ActivityNotFoundException) {
+                runCatching {
+                    startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName")))
+                }.onFailure { toast(tr("Откройте настройки приложения в Android.", "Open app settings in Android.")) }
+            }
+        }
         override fun setSubscriptionsAutoUpdate(enabled: Boolean) = this@MainActivity.setSubscriptionsAutoUpdate(enabled)
         override fun setReleaseChannel(channel: ReleaseChannel) = this@MainActivity.setReleaseChannel(channel)
         override fun saveTunnelSettings(settings: TunnelSettings) = this@MainActivity.saveTunnelSettings(settings)
@@ -437,36 +484,54 @@ class MainActivity : ComponentActivity() {
     private fun reconnectActive() {
         val active = uiState.activeOrSelectedProfile ?: return
         if (TunnelClient.status != ConnectionStatus.READY || uiState.alwaysOn) return
-        uiState = uiState.copy(pendingServerSwitch = active.id)
+        uiState = uiState.copy(pendingServerSwitch = ConnectionChoice(active, uiState.automatic))
         if (!requestStop()) uiState = uiState.copy(pendingServerSwitch = null)
     }
 
-    private fun selectProfile(profile: Profile) {
-        val state = profiles.read()
+    private fun resolveChoice(choice: ConnectionChoice): Profile? {
+        val profile = tunnelStore.startProfile(profiles.read(), choice.profile, choice.automatic)
+        if (profile == null) {
+            toast(tr("В этой группе нет совместимых серверов. Проверьте цепочку и настройки туннеля.",
+                "No compatible servers in this group. Check the chain and tunnel settings."))
+        }
+        return profile?.takeIf(::validChain)
+    }
+
+    private fun applyChoice(choice: ConnectionChoice): Profile? {
+        val profile = resolveChoice(choice) ?: return null
+        tunnelStore.setAutomatic(choice.automatic)
+        updateProfiles { it.copy(selectedId = profile.id) }
+        return profile
+    }
+
+    private fun selectProfile(profile: Profile, automatic: Boolean = false) {
+        if (uiState.busy) return
         TunnelClient.refresh(this)
-        if ((TunnelClient.activeProfileId ?: state.selectedId) == profile.id ||
-            state.entries.none { it.id == profile.id && !it.removedFromSubscription }) return
-        if (!validChain(profile)) return
+        if (if (automatic) uiState.isAutomaticGroup(profile) else uiState.isSelected(profile)) return
+        val choice = ConnectionChoice(profile, automatic)
         if (TunnelClient.alwaysOn && TunnelClient.status.isActive) {
             toast(tr("Сначала отключите постоянный VPN в настройках Android.", "Disable Always-on VPN in Android settings first."))
             return
         }
         when (TunnelClient.status) {
-            ConnectionStatus.IDLE, ConnectionStatus.FAILED -> updateProfiles { it.copy(selectedId = profile.id) }
-            ConnectionStatus.READY -> uiState = uiState.copy(pendingReconnectProfile = profile)
+            ConnectionStatus.IDLE, ConnectionStatus.FAILED -> applyChoice(choice)
+            ConnectionStatus.READY -> if (resolveChoice(choice) != null) uiState = uiState.copy(pendingReconnect = choice)
             else -> Unit
         }
     }
 
-    private fun confirmReconnectSwitch(profile: Profile) {
-        uiState = uiState.copy(pendingReconnectProfile = null)
+    private fun confirmReconnectSwitch() {
+        val choice = uiState.pendingReconnect ?: return
+        dismissReconnectSwitch()
+        TunnelClient.refresh(this)
         if (TunnelClient.status != ConnectionStatus.READY || uiState.pendingServerSwitch != null) return
-        uiState = uiState.copy(pendingServerSwitch = profile.id)
+        if (resolveChoice(choice) == null) return
+        uiState = uiState.copy(pendingServerSwitch = choice)
         if (!requestStop()) uiState = uiState.copy(pendingServerSwitch = null)
     }
 
     private fun dismissReconnectSwitch() {
-        uiState = uiState.copy(pendingReconnectProfile = null)
+        uiState = uiState.copy(pendingReconnect = null)
     }
 
     private fun completeServerSwitch(): Boolean {
@@ -474,9 +539,8 @@ class MainActivity : ComponentActivity() {
         if (TunnelClient.status.isActive) return false
         uiState = uiState.copy(pendingServerSwitch = null)
         if (TunnelClient.status != ConnectionStatus.IDLE) return false
-        if (profiles.read().entries.none { it.id == next && !it.removedFromSubscription }) return false
-        updateProfiles { it.copy(selectedId = next) }
-        requestVpn(next)
+        val selected = applyChoice(next) ?: return false
+        requestVpn(selected.id)
         return true
     }
 
@@ -493,14 +557,18 @@ class MainActivity : ComponentActivity() {
     private fun requestVpn(id: String) {
         pendingProfileId = id
         val permission = VpnService.prepare(this)
-        if (permission == null) startTunnel() else vpnPermissionLauncher.launch(permission)
+        if (permission == null) prepareNotification() else vpnPermissionLauncher.launch(permission)
+    }
+
+    private fun prepareNotification() {
+        if (!VpnNotifications.requestOnce(this) { notificationPermissionLauncher.launch(it) }) startTunnel()
     }
 
     private fun startTunnel() {
         val id = pendingProfileId ?: return
         pendingProfileId = null
-        val profile = profiles.read().entries.firstOrNull { it.id == id && !it.removedFromSubscription } ?: return
-        if (!validChain(profile)) return
+        val selected = profiles.read().selected?.takeIf { it.id == id } ?: return
+        val profile = resolveChoice(ConnectionChoice(selected, tunnelStore.read().autoBalance)) ?: return
         try {
             startForegroundService(TunnelClient.startIntent(this, profile))
             uiState = uiState.copy(launching = true)
@@ -783,6 +851,7 @@ class MainActivity : ComponentActivity() {
     private fun setDynamicNotification(enabled: Boolean) {
         display.edit().putBoolean("dynamicNotification", enabled).apply()
         syncState()
+        refreshRunningNotification()
     }
 
     private fun setSubscriptionsAutoUpdate(enabled: Boolean) {
@@ -862,7 +931,8 @@ class MainActivity : ComponentActivity() {
 
     private fun inspect(kind: Inspection) {
         val session = TunnelClient.readySession ?: return
-        if (uiState.checks.running != null || uiState.busy) return
+        if (uiState.checks.running != null || uiState.busy || uiState.probing) return
+        serverProbes.pause()
         inspectionSession = session
         uiState = uiState.copy(checks = uiState.checks.start(kind))
         internetWorker.execute {

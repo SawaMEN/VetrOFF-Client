@@ -24,9 +24,8 @@ internal object TunnelClient {
         private set
     var activeProfileId: String? = null
         private set
-    var autoSampleAt = 0L
-        private set
-    var autoLatency = -1L
+    data class RouteLatency(val sampledAt: Long, val millis: Long)
+    var routeLatencies = emptyMap<String, RouteLatency>()
         private set
     var route: RouteSnapshot? = null
         private set
@@ -89,8 +88,12 @@ internal object TunnelClient {
         rateHistory = state.getLongArray("rates")?.let { points ->
             List(points.size / 3) { i -> RatePoint(points[3 * i], points[3 * i + 1], points[3 * i + 2]) }
         }.orEmpty()
-        autoSampleAt = state.getLong("autoSampleAt")
-        autoLatency = state.getLong("autoLatency", -1L)
+        routeLatencies = state.getBundle("latencies")?.let { values ->
+            values.keySet().associateWith { key ->
+                val pair = checkNotNull(values.getLongArray(key))
+                RouteLatency(pair[0], pair[1])
+            }
+        }.orEmpty()
         appliedParameters = state.getString("appliedParameters")
         connectedSinceElapsed = state.getLong("connectedSince", 0L)
         vetroffStatusJson = state.getString("vetroffStatus")

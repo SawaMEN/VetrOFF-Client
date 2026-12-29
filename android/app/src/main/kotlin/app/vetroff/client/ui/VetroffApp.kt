@@ -261,18 +261,19 @@ internal fun VetroffApp(
     state.importPreview?.let { preview ->
         ImportPreviewDialog(preview, actions::confirmImportPreview, actions::dismissImportPreview)
     }
-    state.pendingReconnectProfile?.let { nextProfile ->
+    state.pendingReconnect?.let { choice ->
+        val target = if (choice.automatic) (if (ru) "Автовыбор" else "Automatic") else choice.profile.name
         AlertDialog(
             onDismissRequest = actions::dismissReconnectSwitch,
             title = { Text(if (ru) "Переподключиться?" else "Reconnect?") },
             text = {
                 Text(
-                    if (ru) "VPN на короткое время отключится. Новый сервер: ${nextProfile.name}"
-                    else "VPN will briefly disconnect. New server: ${nextProfile.name}"
+                    if (ru) "VPN ненадолго отключится при переходе на «$target»."
+                    else "VPN will briefly disconnect when switching to “$target”."
                 )
             },
             confirmButton = {
-                NativeTextButton(onClick = { actions.confirmReconnectSwitch(nextProfile) }) {
+                NativeTextButton(onClick = actions::confirmReconnectSwitch) {
                     Text(if (ru) "Переподключиться" else "Reconnect")
                 }
             },

@@ -82,13 +82,15 @@ internal data class ShareTarget(
     val isSubscription: Boolean = false,
 )
 
+internal data class ConnectionChoice(val profile: Profile, val automatic: Boolean)
+
 internal data class VetroffUiState(
     val versionName: String = "1.0.0",
     val versionCode: Long = 40L,
     val profiles: Profiles = Profiles(),
     val status: ConnectionStatus = ConnectionStatus.IDLE,
     val launching: Boolean = false,
-    val pendingServerSwitch: String? = null,
+    val pendingServerSwitch: ConnectionChoice? = null,
     val activeProfileId: String? = null,
     val traffic: TrafficSample? = null,
     val connectedSinceElapsed: Long = 0L,
@@ -106,6 +108,7 @@ internal data class VetroffUiState(
     val reduceMotion: Boolean = false,
     val haptics: Boolean = true,
     val dynamicNotification: Boolean = true,
+    val notificationsEnabled: Boolean = true,
     val subscriptionsAutoUpdate: Boolean = true,
     val releaseChannel: ReleaseChannel = ReleaseChannel.STABLE,
     val tunnelSettings: TunnelSettings = TunnelSettings.DEFAULT,
@@ -133,19 +136,22 @@ internal data class VetroffUiState(
     val licenses: List<String> = emptyList(),
     val importPreview: ImportPreviewState? = null,
     val shareTarget: ShareTarget? = null,
-    val pendingReconnectProfile: Profile? = null,
+    val pendingReconnect: ConnectionChoice? = null,
 ) {
     val busy: Boolean get() = launching || status.isBusy || pendingServerSwitch != null
     val editable: Boolean get() = !busy && !status.isActive && !loadingSubscription && !readingDocument
     val activeOrSelectedProfile: Profile?
         get() = profiles.entries.firstOrNull { it.id == activeProfileId } ?: profiles.selected
+    val automatic: Boolean get() = route?.auto ?: tunnelSettings.autoBalance
+    fun isSelected(profile: Profile) = !automatic && profile.id == (activeProfileId ?: profiles.selectedId)
+    fun isAutomaticGroup(profile: Profile) = automatic && activeOrSelectedProfile?.subscription == profile.subscription
 }
 
 internal interface VetroffActions {
     fun toggleConnection()
     fun reconnectActive()
-    fun selectProfile(profile: Profile)
-    fun confirmReconnectSwitch(profile: Profile)
+    fun selectProfile(profile: Profile, automatic: Boolean = false)
+    fun confirmReconnectSwitch()
     fun dismissReconnectSwitch()
     fun saveManualProfile(existing: Profile?, name: String, protocol: Protocol, link: String)
     fun deleteProfile(profile: Profile)
@@ -172,6 +178,7 @@ internal interface VetroffActions {
     fun exportConfigurationToFile(target: ShareTarget)
     fun testServer(profile: Profile)
     fun testServers(profiles: List<Profile>)
+    fun setVisibleServers(profiles: List<Profile>)
     fun cancelProbes()
     fun chooseFastestServer(candidates: List<Profile>)
     fun setServerOrder(order: ServerOrder)
@@ -181,6 +188,7 @@ internal interface VetroffActions {
     fun setReduceMotion(enabled: Boolean)
     fun setHaptics(enabled: Boolean)
     fun setDynamicNotification(enabled: Boolean)
+    fun openNotificationSettings()
     fun setSubscriptionsAutoUpdate(enabled: Boolean)
     fun setReleaseChannel(channel: ReleaseChannel)
     fun saveTunnelSettings(settings: TunnelSettings)

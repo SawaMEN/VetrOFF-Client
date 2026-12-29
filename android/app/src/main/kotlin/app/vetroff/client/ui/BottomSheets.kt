@@ -38,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -349,8 +350,14 @@ internal fun ProfilesSheet(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
                     )
+                    group.profiles.firstOrNull { !it.removedFromSubscription }?.let { anchor ->
+                        AutomaticServerRow(state, anchor, ru) {
+                            onDismiss()
+                            actions.selectProfile(anchor, automatic = true)
+                        }
+                    }
                     for (profile in group.profiles) {
-                        val selected = profile.id == (state.activeProfileId ?: state.profiles.selectedId)
+                        val selected = state.isSelected(profile)
                         val region = ServerRegionDetector.detect(profile.name)
                         Surface(
                             onClick = {
@@ -393,7 +400,39 @@ internal fun ProfilesSheet(
     }
 }
 
-/** Exact Material 3 port of hiddify-app's NativeOutboundsSheet for all 5 protocols. */
+@Composable
+private fun AutomaticServerRow(state: VetroffUiState, anchor: Profile, ru: Boolean, onClick: () -> Unit) {
+    val selected = state.isAutomaticGroup(anchor)
+    val scheme = MaterialTheme.colorScheme
+    val active = state.activeOrSelectedProfile?.takeIf { selected && state.status == ConnectionStatus.READY }
+    val group = state.profiles.subscriptions.firstOrNull { it.id == anchor.subscription }?.name
+        ?: if (ru) "Локальные профили" else "Local profiles"
+    Surface(
+        onClick = onClick,
+        enabled = !state.busy,
+        shape = MaterialTheme.shapes.medium,
+        color = if (selected) scheme.primaryContainer.copy(alpha = 0.55f) else scheme.surfaceContainer,
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp,
+            if (selected) scheme.primary else scheme.outlineVariant.copy(alpha = 0.4f)),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            NativeIconBadge(R.drawable.privacy_auto)
+            Column(Modifier.weight(1f)) {
+                Text(if (ru) "Автовыбор" else "Automatic", fontWeight = FontWeight.SemiBold)
+                Text(active?.name ?: group, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            val latency = active?.let { state.probeResults[it] as? ServerProbeResult.Success }
+            if (latency != null) {
+                Text(if (ru) "${latency.millis} мс" else "${latency.millis} ms", style = MaterialTheme.typography.labelMedium)
+            }
+            if (selected) Icon(painterResource(R.drawable.native_check), if (ru) "Выбрано" else "Selected", tint = scheme.primary)
+        }
+    }
+}
+
+/** Automatic and fixed connections are mutually exclusive choices. */
 @Composable
 internal fun ServersSheet(
     state: VetroffUiState,
@@ -409,6 +448,10 @@ internal fun ServersSheet(
     val visible = remember(state.profiles.entries, search, state.serverOrder, state.probeResults, activeFilter) {
         listServers(state.profiles.entries, search, state.serverOrder, state.probeResults, activeFilter)
     }
+    DisposableEffect(actions, visible) {
+        actions.setVisibleServers(visible)
+        onDispose { actions.setVisibleServers(emptyList()) }
+    }
 
     NativeModalSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
@@ -421,8 +464,6 @@ internal fun ServersSheet(
                     Icon(painterResource(R.drawable.native_outbound_sort), contentDescription = "Sort")
                 }
             }
-            NativeSurface(Modifier.fillMaxWidth()) { AutoBalanceSwitch(state, actions, ru) }
-            Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
@@ -482,8 +523,14 @@ internal fun ServersSheet(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             Spacer(Modifier.height(8.dp))
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                state.activeOrSelectedProfile?.let { anchor ->
+                    AutomaticServerRow(state, anchor, ru) {
+                        onDismiss()
+                        actions.selectProfile(anchor, automatic = true)
+                    }
+                }
                 for (profile in visible) {
-                    val selected = profile.id == (state.activeProfileId ?: state.profiles.selectedId)
+                    val selected = state.isSelected(profile)
                     val probe = state.probeResults[profile]
                     val region = ServerRegionDetector.detect(profile.name)
                     val scheme = MaterialTheme.colorScheme
@@ -520,11 +567,14 @@ internal fun ServersSheet(
                             Column(Modifier.weight(1f)) {
                                 Text(profile.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    profile.protocol.label + (region?.let { " · ${it.code}" } ?: ""),
+                                    profile.protocol.label + (region?.let { " · ${it.code}" } ?: "") +
+                                        if (state.automatic && profile.id == state.activeProfileId) (if (ru) " · Активен" else " · Active") else "",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = scheme.onSurfaceVariant,
                                 )
                             }
+                            if (selected) Icon(painterResource(R.drawable.native_check), if (ru) "Выбрано" else "Selected",
+                                Modifier.size(20.dp), tint = scheme.primary)
                             when (probe) {
                                 is ServerProbeResult.Success -> {
                                     val tone = when {
@@ -533,7 +583,7 @@ internal fun ServersSheet(
                                         else -> scheme.error
                                     }
                                     Surface(shape = RoundedCornerShape(10.dp), color = tone.copy(alpha = 0.15f)) {
-                                        Text("${probe.millis} ms", Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tone)
+                                        Text(if (ru) "${probe.millis} мс" else "${probe.millis} ms", Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tone)
                                     }
                                 }
                                 ServerProbeResult.Running -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)

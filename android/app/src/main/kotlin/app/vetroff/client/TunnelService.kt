@@ -11,6 +11,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -104,7 +105,7 @@ class TunnelService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, "VPN", NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(VpnNotifications.CHANNEL, "VPN", NotificationManager.IMPORTANCE_LOW),
         )
         connectivity = getSystemService(ConnectivityManager::class.java)
         try {
@@ -123,6 +124,14 @@ class TunnelService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (closing) return START_NOT_STICKY
         refreshSystemPolicy()
+        if (intent?.action == REFRESH_NOTIFICATION) {
+            if (!ownsTunnel) stopSelf(startId)
+            else {
+                recoveryRequest = recoveryRequest?.copy(dynamicNotification = intent.getBooleanExtra("dynamicNotification", true))
+                if (status == ConnectionStatus.READY) showConnectedNotification()
+            }
+            return START_NOT_STICKY
+        }
         if (intent?.action == STOP) {
             if (systemAlwaysOn) {
                 TunnelLog.add("Отключение постоянного VPN выполняется в настройках Android", TunnelLog.Level.WARN, TunnelLog.Source.VPN)
@@ -144,7 +153,7 @@ class TunnelService : VpnService() {
         val request = if (systemStart) null else intent?.let(TunnelRequest::parse)
         recoveryEnabled = request?.autoRecover == true
         recoveryRequest = request
-        activeProfileId = request?.profile?.id
+        activeProfileId = request?.takeUnless { it.settings.autoBalance }?.profile?.id
         publish(ConnectionStatus.STARTING)
         try {
             startForeground(NOTIFICATION_ID, notification("Запуск туннеля…"))
@@ -153,10 +162,10 @@ class TunnelService : VpnService() {
             stopTunnel(ConnectionStatus.FAILED)
             return START_NOT_STICKY
         }
-        startup = worker.submit {
-            if (!systemStart) {
-                startTunnel(request)
-            } else {
+        if (!systemStart) {
+            startInitial(request)
+        } else {
+            startup = worker.submit {
                 val selected = TunnelConfigProvider.selected(this)
                 main.post {
                     if (closing) return@post
@@ -172,13 +181,36 @@ class TunnelService : VpnService() {
                     }
                     recoveryEnabled = selected.autoRecover
                     recoveryRequest = selected
-                    activeProfileId = selected.profile.id
-                    publish(ConnectionStatus.STARTING)
-                    startup = worker.submit { startTunnel(selected) }
+                    startInitial(selected)
                 }
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun startInitial(request: TunnelRequest?) {
+        if (request == null || !request.settings.autoBalance) {
+            activeProfileId = request?.profile?.id
+            startup = worker.submit { startTunnel(request) }
+            return
+        }
+        if (prepare(this) != null) {
+            failTunnel("Нет разрешения Android на запуск VPN")
+            return
+        }
+        updateNotification("Автовыбор сервера…")
+        balancer.selectInitial(request) { selected, samples ->
+            if (closing) return@selectInitial
+            if (selected == null) {
+                failTunnel("Список доступных серверов изменился. Повторите подключение.")
+                return@selectInitial
+            }
+            activeProfileId = selected.profile.id
+            recoveryRequest = selected
+            recentLatencies = samples.filterKeys { it != selected.profile.id }
+                .mapValues { longArrayOf(SystemClock.elapsedRealtimeNanos(), it.value) }
+            startup = worker.submit { startTunnel(selected) }
+        }
     }
 
     private fun startTunnel(request: TunnelRequest?) {
@@ -297,14 +329,8 @@ class TunnelService : VpnService() {
                     activeSession = session
                     monitor = worker.scheduleWithFixedDelay(::checkSession, 1, 1, TimeUnit.SECONDS)
                     publish(ConnectionStatus.READY)
-                    scheduleBalance(2)
-                    val notifText = if (request.dynamicNotification) {
-                        val label = profile.name.ifBlank { profile.protocol.label }
-                        val title = chainText ?: "$label · ${profile.protocol.label}"
-                        if (request.settings.autoBalance) "Авто · $title" else title
-                    } else "VPN-интерфейс запущен"
-                    getSystemService(NotificationManager::class.java)
-                        .notify(NOTIFICATION_ID, notification(notifText))
+                    scheduleBalance(0, recentLatencies.keys)
+                    showConnectedNotification()
                 }
             }
         } catch (_: InterruptedException) {
@@ -376,7 +402,7 @@ class TunnelService : VpnService() {
         }
     }
 
-    private fun scheduleBalance(delay: Long) {
+    private fun scheduleBalance(delay: Long, justTested: Set<String> = emptySet()) {
         val current = recoveryRequest ?: return
         if (!current.settings.autoBalance || closing || status != ConnectionStatus.READY) return
         if (observingNetworks && underlyingNetworks.isEmpty()) return
@@ -390,11 +416,15 @@ class TunnelService : VpnService() {
             if (transfer == null) transfer = speedEpoch.get()
             check(unaffected())
             proxy?.measureInternet() ?: checkNotNull(native).probeLatency()
-        }, sample@{ millis ->
+        }, sample@{ id, millis ->
             if (!unaffected()) return@sample
-            autoLatency = millis ?: -1L
-            autoSampleAt = SystemClock.elapsedRealtime()
-        }) done@{ next, healthy ->
+            // Only keep the most recent batch. Do not send links or credentials over IPC.
+            val samples = recentLatencies.toMutableMap()
+            samples.remove(id)
+            samples[id] = longArrayOf(SystemClock.elapsedRealtimeNanos(), millis ?: -1L)
+            if (samples.size > AutoBalance.BATCH_SIZE + 1) samples.remove(samples.keys.first())
+            recentLatencies = samples
+        }, justTested) done@{ next, healthy ->
             if (!unaffected()) {
                 scheduleBalance(AutoBalance.RETRY_DELAY_SECONDS)
                 return@done
@@ -405,7 +435,10 @@ class TunnelService : VpnService() {
                 lastSwitchAt = now
                 recover(if (healthy) "Автовыбор нашёл более быстрый сервер" else "Автовыбор нашёл доступный сервер", next)
             } else {
-                scheduleBalance(if (healthy) AutoBalance.NORMAL_DELAY_SECONDS else AutoBalance.RETRY_DELAY_SECONDS)
+                val sampledAt = recentLatencies[current.profile.id]?.first()?.div(1_000_000L) ?: now
+                val elapsed = (now - sampledAt).coerceAtLeast(0L) / 1000
+                scheduleBalance(if (healthy) (AutoBalance.NORMAL_DELAY_SECONDS - elapsed).coerceAtLeast(1L)
+                    else AutoBalance.RETRY_DELAY_SECONDS)
             }
         }
     }
@@ -416,7 +449,7 @@ class TunnelService : VpnService() {
         if (status == ConnectionStatus.READY) revision++
         if (status == ConnectionStatus.READY && recoveryRequest?.settings?.autoBalance == true) {
             balancer.cancel()
-            autoSampleAt = 0L
+            recentLatencies = emptyMap()
             scheduleBalance(3)
         }
         main.removeCallbacks(networkSettled)
@@ -455,8 +488,7 @@ class TunnelService : VpnService() {
         pendingNetworkUpdate?.cancel(false)
         main.removeCallbacks(retry)
         publish(ConnectionStatus.STARTING)
-        getSystemService(NotificationManager::class.java)
-            .notify(NOTIFICATION_ID, notification(if (replacement == null) "Восстановление VPN…" else "Смена сервера…"))
+        updateNotification(if (replacement == null) "Восстановление VPN…" else "Смена сервера…")
         main.postDelayed(stopDeadline, STOP_TIMEOUT_MS)
         worker.execute {
             val cleaned = closeTunnel(keepInterface = retainTun)
@@ -483,8 +515,7 @@ class TunnelService : VpnService() {
         main.removeCallbacks(retry)
         if (closing || !waitingForRecovery) return
         if (observingNetworks && underlyingNetworks.isEmpty()) {
-            getSystemService(NotificationManager::class.java)
-                .notify(NOTIFICATION_ID, notification("Ожидание сети…"))
+            updateNotification("Ожидание сети…")
             return
         }
         val delay = RecoveryPolicy.delayMillis(attempts)
@@ -504,7 +535,7 @@ class TunnelService : VpnService() {
         TunnelLog.add("Восстановление VPN: попытка $attempts из ${RecoveryPolicy.MAX_RETRIES}", TunnelLog.Level.INFO, TunnelLog.Source.VPN)
         val request = checkNotNull(recoveryRequest)
         if (request.settings.autoBalance) {
-            balancer.schedule(request, 0, null, {}) { alternative, _ ->
+            balancer.schedule(request, 0, null, { _, _ -> }) { alternative, _ ->
                 if (!closing) startReplacement(alternative ?: request)
             }
         } else {
@@ -595,7 +626,7 @@ class TunnelService : VpnService() {
         if (value != ConnectionStatus.READY) {
             activeSocks = null
             activeSession = null
-            autoSampleAt = 0L
+            recentLatencies = emptyMap()
             traffic = null
             route = null
             rateHistory = emptyList()
@@ -620,13 +651,38 @@ class TunnelService : VpnService() {
         sendBroadcast(Intent(STATE_CHANGED).setPackage(packageName))
     }
 
+    private fun showConnectedNotification() {
+        val request = recoveryRequest ?: return
+        val profile = request.profile
+        val title = chainSummary ?: listOf(profile.name, profile.protocol.label).filter(String::isNotBlank).distinct().joinToString(" · ")
+        updateNotification(when {
+            !request.dynamicNotification -> "VPN подключён"
+            request.settings.autoBalance -> "Авто · $title"
+            else -> title
+        })
+    }
+
+    private fun updateNotification(message: String) {
+        try {
+            if (VpnNotifications.enabled(this)) {
+                getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(message))
+            }
+        } catch (_: SecurityException) {
+            // Permission may be revoked between checking it and posting the update.
+        }
+    }
+
     private fun notification(message: String): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = if (systemAlwaysOn) {
             PendingIntent.getActivity(this, 2, Intent(android.provider.Settings.ACTION_VPN_SETTINGS), PendingIntent.FLAG_IMMUTABLE)
         } else PendingIntent.getService(this, 1, Intent(this, TunnelService::class.java).setAction(STOP),
             PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, CHANNEL).setContentTitle("VetrOFF").setContentText(message)
+        return Notification.Builder(this, VpnNotifications.CHANNEL).setContentTitle("VetrOFF").setContentText(message)
+            .setCategory(Notification.CATEGORY_SERVICE).setOnlyAlertOnce(true).setShowWhen(false)
+            .apply {
+                if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            }
             .setSmallIcon(R.drawable.vetroff_notification).setOngoing(true).setContentIntent(open)
             .addAction(Notification.Action.Builder(null, if (systemAlwaysOn) "Настройки VPN" else "Отключить", stop).build()).build()
     }
@@ -634,6 +690,7 @@ class TunnelService : VpnService() {
     companion object {
         const val STATE_CHANGED = "app.vetroff.client.STATE_CHANGED"
         const val STOP = "app.vetroff.client.STOP"
+        const val REFRESH_NOTIFICATION = "app.vetroff.client.REFRESH_NOTIFICATION"
         const val PROFILE = "profile"
         @Volatile var traffic: TrafficSample? = null
             private set
@@ -654,8 +711,7 @@ class TunnelService : VpnService() {
         @Volatile private var revision = 0L
         @Volatile private var activeSocks: SocksTunnel? = null
         @Volatile private var activeSession: Session? = null
-        @Volatile private var autoLatency = -1L
-        @Volatile private var autoSampleAt = 0L
+        @Volatile private var recentLatencies = emptyMap<String, LongArray>()
         private val speedEpoch = java.util.concurrent.atomic.AtomicLong()
         private val processStartedAt = SystemClock.elapsedRealtimeNanos()
 
@@ -702,8 +758,9 @@ class TunnelService : VpnService() {
                     out[3 * i + 2] = sample.up
                 }
             })
-            putLong("autoSampleAt", autoSampleAt)
-            putLong("autoLatency", autoLatency)
+            putBundle("latencies", Bundle().apply {
+                recentLatencies.forEach { (id, sample) -> putLongArray(id, sample) }
+            })
             putBoolean("handled", handled)
             putBoolean("alwaysOn", systemAlwaysOn)
             putBoolean("lockdown", systemLockdown)
@@ -722,7 +779,6 @@ class TunnelService : VpnService() {
             }
         }
 
-        private const val CHANNEL = "tunnel"
         private const val NOTIFICATION_ID = 1
         private const val STOP_TIMEOUT_MS = 8000L
     }

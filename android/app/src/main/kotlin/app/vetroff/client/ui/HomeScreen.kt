@@ -213,6 +213,7 @@ internal fun HomeScreen(
                 if (selected != null) {
                     HomeProfileTile(
                         profile = selected,
+                        automatic = state.automatic,
                         subscription = activeSubscription,
                         busy = state.loadingSubscription,
                         ru = ru,
@@ -240,7 +241,7 @@ internal fun HomeScreen(
                     Spacer(Modifier.height(10.dp))
 
                     // Inline Active Delay row (tap to ping)
-                    if (selected != null) {
+                    if (selected != null && (!state.automatic || state.status == ConnectionStatus.READY)) {
                         val probe = state.probeResults[selected]
                         Row(
                             Modifier
@@ -264,7 +265,10 @@ internal fun HomeScreen(
                                 }
                                 ServerProbeResult.Running -> (if (ru) "Проверка…" else "Testing…") to MaterialTheme.colorScheme.primary
                                 ServerProbeResult.Failed -> (if (ru) "Сбой проверки" else "Test failed") to MaterialTheme.colorScheme.error
-                                null -> (if (ru) "Проверить пинг · HTTPS" else "Test delay · HTTPS") to MaterialTheme.colorScheme.onSurfaceVariant
+                                null -> when {
+                                    state.status == ConnectionStatus.READY -> if (ru) "Проверка…" else "Testing…"
+                                    else -> if (ru) "Проверить пинг · HTTPS" else "Test delay · HTTPS"
+                                } to MaterialTheme.colorScheme.onSurfaceVariant
                             }
                             Text(
                                 delayText,
@@ -285,6 +289,11 @@ internal fun HomeScreen(
                 }
 
                 if (state.status == ConnectionStatus.READY) {
+                    if (!state.notificationsEnabled) {
+                        NativeTextButton(onClick = actions::openNotificationSettings) {
+                            Text(if (ru) "Включить уведомления VPN" else "Enable VPN notifications")
+                        }
+                    }
                     ConnectionLink(state, ru, onOpenConnection)
                     Spacer(Modifier.height(12.dp))
                 }
@@ -293,11 +302,16 @@ internal fun HomeScreen(
                 if (selected != null) {
                     HomeActiveServerFooter(
                         profile = selected,
+                        automatic = state.automatic,
+                        connected = state.status == ConnectionStatus.READY,
                         probing = state.probing || state.checks.running != null,
                         chainSummary = state.chainSummary.takeIf { state.status == ConnectionStatus.READY },
                         ru = ru,
                         onOpenServers = onOpenServersSheet,
-                        onPing = { actions.testServer(selected) },
+                        onPing = {
+                            if (state.automatic && state.status != ConnectionStatus.READY) onOpenServersSheet()
+                            else actions.testServer(selected)
+                        },
                     )
                     Spacer(Modifier.height(12.dp))
                 }
@@ -339,6 +353,7 @@ internal fun HomeScreen(
 @Composable
 private fun HomeProfileTile(
     profile: Profile,
+    automatic: Boolean,
     subscription: Subscription?,
     busy: Boolean,
     ru: Boolean,
@@ -379,7 +394,7 @@ private fun HomeProfileTile(
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        subscription?.name ?: profile.name,
+                        subscription?.name ?: if (automatic) (if (ru) "Локальные профили" else "Local profiles") else profile.name,
                         Modifier.weight(1f),
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
@@ -423,7 +438,8 @@ private fun HomeProfileTile(
                     }
                 } else {
                     Text(
-                        if (subscription != null) "${profile.name} · ${profile.protocol.label}"
+                        if (automatic) (if (ru) "Автовыбор" else "Automatic")
+                        else if (subscription != null) "${profile.name} · ${profile.protocol.label}"
                         else "${profile.protocol.label} · " + (if (ru) "Локальный профиль" else "Local profile"),
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
@@ -611,8 +627,7 @@ private fun ConnectionButtonCard(
                     }
                 }
             }
-            val autoLabel = if (state.tunnelSettings.autoBalance) (if (ru) "Авто · " else "Auto · ") else ""
-            NativeAnimatedText(text = autoLabel + statusLabel, label = "statusLabel") { shown ->
+            NativeAnimatedText(text = statusLabel, label = "statusLabel") { shown ->
                 Text(
                     shown,
                     Modifier.heightIn(min = 24.dp),
@@ -628,6 +643,8 @@ private fun ConnectionButtonCard(
 @Composable
 private fun HomeActiveServerFooter(
     profile: Profile,
+    automatic: Boolean,
+    connected: Boolean,
     probing: Boolean,
     chainSummary: String?,
     ru: Boolean,
@@ -660,7 +677,8 @@ private fun HomeActiveServerFooter(
                 color = colors.primary.copy(alpha = 0.13f),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text(
+                    if (automatic) Icon(painterResource(R.drawable.privacy_auto), null, tint = colors.primary)
+                    else Text(
                         region?.flag?.takeIf { it.isNotEmpty() } ?: profile.protocol.label.take(2).uppercase(),
                         style = if (region != null) MaterialTheme.typography.titleLarge else MaterialTheme.typography.labelLarge,
                         color = colors.primary,
@@ -670,13 +688,16 @@ private fun HomeActiveServerFooter(
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    chainSummary ?: profile.name,
+                    if (automatic) (if (ru) "Автовыбор" else "Automatic") else chainSummary ?: profile.name,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (automatic && !connected) {
+                    Text(if (ru) "Сервер с наименьшей задержкой" else "Lowest latency server",
+                        style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Surface(shape = RoundedCornerShape(10.dp), color = colors.primary.copy(alpha = 0.12f)) {
                         Text(
                             profile.protocol.label,
@@ -687,7 +708,8 @@ private fun HomeActiveServerFooter(
                         )
                     }
                     Text(
-                        endpoint ?: (if (ru) "Нажмите для выбора сервера" else "Tap to choose server"),
+                        if (automatic) chainSummary ?: profile.name
+                        else endpoint ?: (if (ru) "Нажмите для выбора сервера" else "Tap to choose server"),
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.onSurfaceVariant,
                         maxLines = 1,

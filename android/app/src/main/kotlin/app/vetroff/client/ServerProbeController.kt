@@ -3,6 +3,8 @@ package app.vetroff.client
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import app.vetroff.client.core.ForegroundPing
 import app.vetroff.client.core.Profile
 import app.vetroff.client.core.ServerProbeResult
 import java.util.concurrent.Executors
@@ -27,6 +29,9 @@ internal class ServerProbeController(
     private var chainEnabled = false
     private var appliedAutoSample = 0L
     private var network: android.net.Network? = null
+    private val schedule = ForegroundPing()
+    private var scheduled = false
+    var visibleServers: List<Profile> = emptyList()
 
     fun sync(profiles: List<Profile>, chain: ChainSelection, currentNetwork: android.net.Network?) {
         val current = TunnelClient.readySession
@@ -34,7 +39,8 @@ internal class ServerProbeController(
         if (session != current || exit != nextExit || chainEnabled != chain.enabled || network != currentNetwork) {
             if (isTesting) cancel()
             values.clear()
-            appliedAutoSample = if (session == current) TunnelClient.autoSampleAt else 0L
+            schedule.reset()
+            appliedAutoSample = if (session == current) SystemClock.elapsedRealtimeNanos() else 0L
             session = current
             activeId = TunnelClient.activeProfileId.takeIf { current != null }
             exit = nextExit
@@ -43,16 +49,30 @@ internal class ServerProbeController(
         }
         val retained = profiles.toHashSet()
         retainedProfiles = retained
+        schedule.retain(retained)
         values.keys.retainAll(retained)
-        val timestamp = TunnelClient.autoSampleAt
-        if (timestamp > appliedAutoSample) {
-            appliedAutoSample = timestamp
-            val active = profiles.firstOrNull { it.id == activeId } ?: return
-            if (values[active] != ServerProbeResult.Running) {
-                val millis = TunnelClient.autoLatency
-                values[active] = if (millis > 0) ServerProbeResult.Success(millis) else ServerProbeResult.Failed
+        val samples = TunnelClient.routeLatencies
+        for ((id, sample) in samples) {
+            if (sample.sampledAt <= appliedAutoSample) continue
+            val profile = profiles.firstOrNull { it.id == id } ?: continue
+            if (values[profile] != ServerProbeResult.Running) {
+                values[profile] = if (sample.millis > 0) ServerProbeResult.Success(sample.millis) else ServerProbeResult.Failed
             }
         }
+        appliedAutoSample = maxOf(appliedAutoSample, samples.values.maxOfOrNull { it.sampledAt } ?: 0L)
+    }
+
+    fun refreshIfDue() {
+        if (isTesting || session == null || network == null) return
+        val active = retainedProfiles?.firstOrNull { it.id == activeId } ?: return
+        val next = schedule.next(active, visibleServers, SystemClock.elapsedRealtime(), TunnelClient.route?.auto == true) ?: return
+        if (retainedProfiles?.contains(next) != true) return
+        runBatch(listOf(next), null, null, automatic = true)
+    }
+
+    fun pause() {
+        if (scheduled && isTesting) cancel()
+        schedule.reset()
     }
 
     private fun store(profile: Profile, result: ServerProbeResult) {
@@ -60,7 +80,8 @@ internal class ServerProbeController(
     }
 
     val results: Map<Profile, ServerProbeResult> get() = values
-    val isTesting: Boolean get() = job != null
+    private val isTesting: Boolean get() = job != null
+    val manualTestRunning: Boolean get() = isTesting && !scheduled
     var completed = 0
         private set
     var total = 0
@@ -73,7 +94,8 @@ internal class ServerProbeController(
         runBatch(servers.filterNot { it.removedFromSubscription }, null, onComplete)
 
     private fun runBatch(servers: List<Profile>, onResult: ((ServerProbeResult) -> Unit)?,
-                         onComplete: ((Profile?) -> Unit)?) {
+                         onComplete: ((Profile?) -> Unit)?, automatic: Boolean = false) {
+        if (isTesting && scheduled && !automatic) cancel()
         if (isTesting) return
         if (servers.isEmpty()) {
             onComplete?.invoke(null)
@@ -84,13 +106,17 @@ internal class ServerProbeController(
         val requiredExit = exit
         val chained = chainEnabled
         val current = ++generation
+        scheduled = automatic
         val measured = mutableMapOf<Profile, ServerProbeResult>()
         completed = 0
         total = servers.size
         job = executor.submit {
             for (profile in servers) {
                 if (Thread.currentThread().isInterrupted) return@submit
-                post(current) { store(profile, ServerProbeResult.Running) }
+                post(current) {
+                    schedule.started(profile, SystemClock.elapsedRealtime())
+                    if (!automatic || values[profile] == null) store(profile, ServerProbeResult.Running)
+                }
                 val result = try {
                     if (token != null && profile.id == active) {
                         when (val live = TunnelClient.checkInternet(context, token)) {

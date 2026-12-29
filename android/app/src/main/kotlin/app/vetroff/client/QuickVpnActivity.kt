@@ -53,16 +53,16 @@ class QuickVpnActivity : Activity() {
                     finish()
                     return
                 }
-                val selected = ProfileStore(this).read().selected?.takeUnless { it.removedFromSubscription }
+                val selected = TunnelSettingsStore(this).startProfile(ProfileStore(this).read())
                 if (selected == null) {
-                    Toast.makeText(this, "Сначала добавьте или выберите профиль", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Добавьте или выберите совместимый профиль", Toast.LENGTH_SHORT).show()
                     startActivity(Intent(this, MainActivity::class.java))
                     finish()
                     return
                 }
                 profileId = selected.id
                 val permission = VpnService.prepare(this)
-                if (permission == null) connect()
+                if (permission == null) prepareNotification()
                 else startActivityForResult(permission, VPN_PERMISSION)
             }
             else -> finish()
@@ -79,8 +79,17 @@ class QuickVpnActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == VPN_PERMISSION) {
-            if (resultCode == RESULT_OK) connect() else finish()
+            if (resultCode == RESULT_OK) prepareNotification() else finish()
         }
+    }
+
+    private fun prepareNotification() {
+        if (!VpnNotifications.requestOnce(this) { requestPermissions(arrayOf(it), NOTIFICATION_PERMISSION) }) connect()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, results)
+        if (requestCode == NOTIFICATION_PERMISSION) connect()
     }
 
     private fun connect() {
@@ -89,7 +98,7 @@ class QuickVpnActivity : Activity() {
             finish()
             return
         }
-        val profile = ProfileStore(this).read().selected
+        val profile = TunnelSettingsStore(this).startProfile(ProfileStore(this).read())
         if (profile == null || profile.id != profileId || profile.removedFromSubscription) {
             Toast.makeText(this, "Выбранный профиль изменился", Toast.LENGTH_SHORT).show()
             finish()
@@ -114,5 +123,6 @@ class QuickVpnActivity : Activity() {
         const val CONNECT = "app.vetroff.client.tile.CONNECT"
         const val DISCONNECT = "app.vetroff.client.tile.DISCONNECT"
         private const val VPN_PERMISSION = 100
+        private const val NOTIFICATION_PERMISSION = 101
     }
 }
