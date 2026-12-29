@@ -131,6 +131,7 @@ internal fun VetroffApp(
                             onOpenDiagnostics = { navigate(PAGE_DIAGNOSTICS) },
                             onOpenAbout = { navigate(PAGE_ABOUT) },
                             onOpenChain = { navigate(PAGE_CHAIN) },
+                            onOpenProfileDetails = { p -> detailsProfileId = p.id; navigate(PAGE_PROFILE_DETAILS) },
                         )
                         PAGE_PRIVACY -> PrivacyOverviewScreen(
                             state = state,
@@ -165,7 +166,7 @@ internal fun VetroffApp(
                         PAGE_WIFI_GUIDE -> WifiGuideScreen(state, actions, ::goBack)
                         PAGE_CHAIN -> ChainScreen(state, actions, ::goBack)
                         PAGE_DIAGNOSTICS -> DiagnosticsScreen(state, actions, { navigate(PAGE_LOGS) }, ::goBack)
-                        PAGE_LOGS -> LogsScreen(state, actions, ::goBack)
+                        PAGE_LOGS -> LogsScreen(state, actions, { navigate(PAGE_DIAGNOSTICS) }, ::goBack)
                         PAGE_ABOUT -> AboutScreen(state, actions, ::goBack)
                     }
                 }

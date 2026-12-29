@@ -1,15 +1,19 @@
 package app.vetroff.client.ui
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -67,6 +72,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.vetroff.client.ActiveInternetResult
 import app.vetroff.client.AppLocale
 import app.vetroff.client.AppUpdates
 import app.vetroff.client.R
@@ -76,6 +82,7 @@ import app.vetroff.client.core.ProfileForm
 import app.vetroff.client.core.ServerProbeResult
 import app.vetroff.client.core.ServerRegionDetector
 import app.vetroff.client.core.Subscription
+import app.vetroff.client.core.fastestServer
 import java.text.NumberFormat
 import java.util.concurrent.TimeUnit
 
@@ -90,6 +97,7 @@ internal fun HomeScreen(
     onOpenDiagnostics: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenChain: () -> Unit,
+    onOpenProfileDetails: (Profile) -> Unit,
 ) {
     val context = LocalContext.current
     val ru = AppLocale.isRussian(context)
@@ -103,6 +111,30 @@ internal fun HomeScreen(
         animationSpec = tween(if (LocalVetroffMotionEnabled.current) 300 else 0),
         label = "homeGlow",
     )
+
+    var healthSheetOpen by remember { mutableStateOf(false) }
+    var serverInfoProfile by remember { mutableStateOf<Profile?>(null) }
+
+    val selectedProbe = selected?.let { state.probeResults[it] }
+    val fastestOther = remember(selected, state.profiles.entries, state.probeResults) {
+        if (selected == null || state.profiles.entries.size < 2) null
+        else {
+            val best = fastestServer(state.profiles.entries, state.probeResults)
+            val bestProbe = best?.let { state.probeResults[it] } as? ServerProbeResult.Success
+            if (best == null || best.id == selected.id || bestProbe == null) null
+            else when (selectedProbe) {
+                ServerProbeResult.Failed -> best
+                is ServerProbeResult.Success -> if (bestProbe.millis + 50L < selectedProbe.millis) best else null
+                else -> best
+            }
+        }
+    }
+
+    val showPathWarning = state.status == ConnectionStatus.FAILED ||
+        (state.status == ConnectionStatus.READY && (
+            selectedProbe == ServerProbeResult.Failed ||
+                state.internetResult == ActiveInternetResult.Failed
+            ))
 
     Column(
         Modifier
@@ -210,9 +242,13 @@ internal fun HomeScreen(
             ) {
                 // Active Profile Card (matches hiddify-app NativeProfileTile)
                 if (selected != null) {
+                    val subRefreshPhase = if (activeSubscription != null &&
+                        (state.refreshTargetId == activeSubscription.id || state.refreshTargetId == "__all__")
+                    ) state.refreshPhase else null
                     HomeProfileTile(
                         profile = selected,
                         subscription = activeSubscription,
+                        refreshPhase = subRefreshPhase,
                         busy = state.loadingSubscription,
                         ru = ru,
                         onClick = onOpenProfilesSheet,
@@ -220,27 +256,26 @@ internal fun HomeScreen(
                     )
                 }
 
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(16.dp))
 
-                // Big Circular Connection Button + ConnectionMotionLayer
+                // Big Circular Connection Button + ConnectionMotionLayer + Chain Badge
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     ConnectionButtonCard(
                         state = state,
                         ru = ru,
                         onToggle = actions::toggleConnection,
-                        onOpenChain = onOpenChain,
+                        onOpenHealth = { healthSheetOpen = true },
                     )
 
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
 
-                    // Inline Active Delay row (tap to ping)
+                    // Inline Active Delay row (matches hiddify-app NativeActiveProxyDelay)
                     if (selected != null) {
-                        val probe = state.probeResults[selected]
                         Row(
                             Modifier
                                 .clip(RoundedCornerShape(14.dp))
@@ -255,15 +290,15 @@ internal fun HomeScreen(
                                 Modifier.size(18.dp),
                                 tint = MaterialTheme.colorScheme.primary,
                             )
-                            val (delayText, delayColor) = when (probe) {
-                                is ServerProbeResult.Success -> "${probe.millis} ms" to when {
-                                    probe.millis < 150 -> Color(0xFF4CAF50)
-                                    probe.millis < 400 -> Color(0xFFF2B84B)
+                            val (delayText, delayColor) = when (selectedProbe) {
+                                is ServerProbeResult.Success -> "${selectedProbe.millis} ms" to when {
+                                    selectedProbe.millis < 150 -> Color(0xFF4CAF50)
+                                    selectedProbe.millis < 400 -> Color(0xFFF2B84B)
                                     else -> MaterialTheme.colorScheme.error
                                 }
                                 ServerProbeResult.Running -> (if (ru) "Проверка…" else "Testing…") to MaterialTheme.colorScheme.primary
                                 ServerProbeResult.Failed -> (if (ru) "Таймаут" else "Timeout") to MaterialTheme.colorScheme.error
-                                null -> (if (ru) "Проверить пинг" else "Test delay") to MaterialTheme.colorScheme.onSurfaceVariant
+                                null -> (if (ru) "Проверить задержку" else "Test delay") to MaterialTheme.colorScheme.onSurfaceVariant
                             }
                             Text(
                                 delayText,
@@ -274,33 +309,112 @@ internal fun HomeScreen(
                         }
                     }
 
-                    // Diagnostics / Status text button
-                    NativeTextButton(onClick = onOpenDiagnostics) {
+                    // Switch to fastest suggestion pill (matches hiddify-app)
+                    AnimatedVisibility(
+                        visible = fastestOther != null && !state.probing,
+                        enter = fadeIn(tween(180)) + expandVertically(),
+                        exit = fadeOut(tween(120)) + shrinkVertically(),
+                    ) {
+                        fastestOther?.let { faster ->
+                            val fasterMs = (state.probeResults[faster] as? ServerProbeResult.Success)?.millis
+                            NativeOutlinedButton(
+                                onClick = { actions.selectProfile(faster) },
+                                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
+                            ) {
+                                Icon(painterResource(R.drawable.native_flash), null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (ru) "Быстрее: ${faster.name}${fasterMs?.let { " ($it ms)" }.orEmpty()}"
+                                    else "Switch to fastest: ${faster.name}${fasterMs?.let { " ($it ms)" }.orEmpty()}",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    // Health Status Button → opens live 4-stage ConnectionHealthSheet
+                    NativeTextButton(onClick = { healthSheetOpen = true }) {
                         val healthText = when {
                             state.status == ConnectionStatus.READY && state.lanActive ->
-                                if (ru) "Туннель активен · LAN порт ${state.lanConfig.port}"
-                                else "Tunnel active · LAN port ${state.lanConfig.port}"
+                                if (ru) "Туннель активен · LAN :${state.lanConfig.port}"
+                                else "Tunnel active · LAN :${state.lanConfig.port}"
+                            state.status == ConnectionStatus.READY && state.internetResult is ActiveInternetResult.Success ->
+                                if (ru) "Интернет работает · ${state.internetResult.millis} ms"
+                                else "Internet reachable · ${state.internetResult.millis} ms"
                             state.status == ConnectionStatus.READY ->
-                                if (ru) "Проверить соединение" else "Check connection"
+                                if (ru) "Путь подключения" else "Connection path"
                             state.status == ConnectionStatus.FAILED ->
-                                if (ru) "Открыть диагностику ошибки" else "Open error diagnostics"
+                                if (ru) "Диагностика ошибки подключения" else "Diagnose connection failure"
                             else ->
-                                if (ru) "Диагностика сети" else "Network diagnostics"
+                                if (ru) "Путь подключения и диагностика" else "Connection path & diagnostics"
                         }
                         Text(healthText, textAlign = TextAlign.Center)
                     }
                 }
 
-                // Active Server Footer Card (matches hiddify-app NativeActiveProxyFooter)
+                // Path Warning Banner (matches hiddify-app errorContainer warning card)
+                AnimatedVisibility(
+                    visible = showPathWarning,
+                    enter = fadeIn(tween(200)) + expandVertically(),
+                    exit = fadeOut(tween(140)) + shrinkVertically(),
+                ) {
+                    val scheme = MaterialTheme.colorScheme
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                        shape = MaterialTheme.shapes.large,
+                        color = scheme.errorContainer,
+                        contentColor = scheme.onErrorContainer,
+                    ) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { healthSheetOpen = true }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(painterResource(R.drawable.native_warning), null, Modifier.size(22.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    when {
+                                        state.status == ConnectionStatus.FAILED ->
+                                            if (ru) "Не удалось запустить туннель" else "Tunnel failed to start"
+                                        state.internetResult == ActiveInternetResult.Failed ->
+                                            if (ru) "Трафик через туннель не проходит" else "No internet through tunnel"
+                                        else ->
+                                            if (ru) "Выбранный сервер не отвечает" else "Selected server timed out"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    if (ru) "Нажмите, чтобы проверить путь или выбрать другой сервер"
+                                    else "Tap to inspect path or switch server",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            Icon(painterResource(R.drawable.native_chevron), null, Modifier.size(20.dp))
+                        }
+                    }
+                }
+
+                // Active Server Footer Card (exact 1:1 port of hiddify-app NativeActiveProxyFooter)
                 if (selected != null) {
                     HomeActiveServerFooter(
                         profile = selected,
-                        probe = state.probeResults[selected],
-                        probing = state.probing,
+                        connected = state.status == ConnectionStatus.READY,
+                        probing = state.probing || selectedProbe == ServerProbeResult.Running,
+                        haptics = state.haptics,
                         chainSummary = state.chainSummary.takeIf { state.status == ConnectionStatus.READY },
                         ru = ru,
                         onOpenServers = onOpenServersSheet,
-                        onPing = { actions.testServer(selected) },
+                        onInspectServer = {
+                            serverInfoProfile = selected
+                            if (selectedProbe == null && !state.probing) actions.testServer(selected)
+                        },
                     )
                     Spacer(Modifier.height(12.dp))
                 }
@@ -337,18 +451,44 @@ internal fun HomeScreen(
             }
         }
     }
+
+    if (healthSheetOpen) {
+        ConnectionHealthSheet(
+            state = state,
+            ru = ru,
+            fastestProfile = fastestOther,
+            onDismiss = { healthSheetOpen = false },
+            onFullDiagnostics = onOpenDiagnostics,
+            onTestSelected = { selected?.let(actions::testServer) },
+            onChainSettings = onOpenChain,
+            onSwitchToFastest = { fastestOther?.let(actions::selectProfile) },
+        )
+    }
+
+    serverInfoProfile?.let { inspected ->
+        ServerInfoDialog(
+            profile = inspected,
+            selected = inspected.id == state.profiles.selectedId,
+            probe = state.probeResults[inspected],
+            ru = ru,
+            onOpenDetails = { onOpenProfileDetails(inspected) },
+            onDismiss = { serverInfoProfile = null },
+        )
+    }
 }
 
 @Composable
-private fun HomeProfileTile(
+internal fun HomeProfileTile(
     profile: Profile,
     subscription: Subscription?,
+    refreshPhase: RefreshPhase?,
     busy: Boolean,
     ru: Boolean,
     onClick: () -> Unit,
     onRefresh: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val motion = LocalVetroffMotionEnabled.current
     val tileColor = lerp(scheme.surfaceContainerLow, scheme.primaryContainer, 0.40f)
     val borderColor = scheme.primary.copy(alpha = 0.45f)
     Surface(
@@ -367,18 +507,14 @@ private fun HomeProfileTile(
         ) {
             if (subscription != null) {
                 IconButton(onClick = onRefresh, enabled = !busy) {
-                    Icon(
-                        painterResource(R.drawable.native_refresh),
-                        contentDescription = if (ru) "Обновить подписку" else "Refresh subscription",
-                        tint = scheme.primary,
-                    )
+                    NativeRefreshMotionIcon(phase = refreshPhase)
                 }
             }
             Column(
                 Modifier
                     .weight(1f)
                     .clickable(enabled = !busy, role = Role.Button, onClick = onClick)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -392,23 +528,44 @@ private fun HomeProfileTile(
                 }
                 val usage = subscription?.usage
                 val totalBytes = usage?.totalBytes
-                if (usage != null && totalBytes != null && totalBytes > 0L) {
+                if (usage != null && totalBytes != null) {
                     val consumed = ((usage.uploadBytes ?: 0L) + (usage.downloadBytes ?: 0L)).coerceAtLeast(0L)
-                    val ratio = (consumed.toDouble() / totalBytes.toDouble()).coerceIn(0.0, 1.0).toFloat()
+                    val unlimited = totalBytes <= 0L || totalBytes > 1_000_000_000_000_000L
+                    val remaining = if (unlimited) 1f else (1.0 - (consumed.toDouble() / totalBytes.toDouble())).coerceIn(0.0, 1.0).toFloat()
+                    val animatedProgress by animateFloatAsState(
+                        targetValue = remaining,
+                        animationSpec = tween(if (motion) 420 else 0),
+                        label = "subUsageBar",
+                    )
                     val fmt = remember { NumberFormat.getNumberInstance().apply { maximumFractionDigits = 2 } }
                     val usedGb = fmt.format(consumed / 1_073_741_824.0)
-                    val totalGb = fmt.format(totalBytes / 1_073_741_824.0)
+                    val totalGb = if (unlimited) "∞" else fmt.format(totalBytes / 1_073_741_824.0)
+                    val barColor = when {
+                        unlimited -> scheme.primary
+                        remaining <= 0.15f -> scheme.error
+                        remaining <= 0.35f -> Color(0xFFF2B84B)
+                        else -> scheme.primary
+                    }
                     Spacer(Modifier.height(6.dp))
                     LinearProgressIndicator(
-                        progress = { ratio },
+                        progress = { animatedProgress },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(6.dp)
                             .clip(RoundedCornerShape(16.dp)),
+                        color = barColor,
+                        trackColor = scheme.surfaceContainerHighest,
                     )
                     Spacer(Modifier.height(4.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("$usedGb / $totalGb GB", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                        val trafficText = if (!unlimited && consumed >= totalBytes) {
+                            if (ru) "Трафик исчерпан" else "No traffic left"
+                        } else "$usedGb / $totalGb GiB"
+                        Text(
+                            trafficText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (!unlimited && consumed >= totalBytes) scheme.error else scheme.onSurfaceVariant,
+                        )
                         val expSec = usage.expiresAtSeconds
                         if (expSec != null && expSec > 0L) {
                             val daysLeft = TimeUnit.SECONDS.toDays(expSec - System.currentTimeMillis() / 1000L)
@@ -452,7 +609,7 @@ private fun ConnectionButtonCard(
     state: VetroffUiState,
     ru: Boolean,
     onToggle: () -> Unit,
-    onOpenChain: () -> Unit,
+    onOpenHealth: () -> Unit,
 ) {
     val motion = LocalVetroffMotionEnabled.current
     val ready = state.status == ConnectionStatus.READY
@@ -594,23 +751,14 @@ private fun ConnectionButtonCard(
                 }
                 if (state.chain.enabled) {
                     IconButton(
-                        onClick = onOpenChain,
+                        onClick = onOpenHealth,
                         modifier = Modifier.align(Alignment.TopStart),
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = scheme.primaryContainer,
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    painterResource(R.drawable.settings_webhook),
-                                    contentDescription = "Chain",
-                                    modifier = Modifier.size(18.dp),
-                                    tint = scheme.onPrimaryContainer,
-                                )
-                            }
-                        }
+                        NativeChainMotionIcon(
+                            extraSecurity = true,
+                            active = ready && !state.chainSummary.isNullOrBlank(),
+                            profileMode = true,
+                        )
                     }
                 }
             }
@@ -627,25 +775,42 @@ private fun ConnectionButtonCard(
     }
 }
 
+/** Exact port of hiddify-app's NativeActiveProxyFooter (circle-flag badge, click-to-reveal masked IP/host, protocol pill). */
 @Composable
 private fun HomeActiveServerFooter(
     profile: Profile,
-    probe: ServerProbeResult?,
+    connected: Boolean,
     probing: Boolean,
+    haptics: Boolean,
     chainSummary: String?,
     ru: Boolean,
     onOpenServers: () -> Unit,
-    onPing: () -> Unit,
+    onInspectServer: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val motion = LocalVetroffMotionEnabled.current
+    val view = LocalView.current
     val region = remember(profile.name) { ServerRegionDetector.detect(profile.name) }
     val endpoint = remember(profile) { ProfileForm.endpointSummary(profile) }
+    var revealEndpoint by remember(profile.id) { mutableStateOf(false) }
+
+    val cardColor by animateColorAsState(
+        if (connected) lerp(colors.surfaceContainerLow, colors.primaryContainer, 0.22f) else colors.surfaceContainerLow,
+        tween(if (motion) 260 else 0),
+        label = "activeServerCardColor",
+    )
+    val cardBorder by animateColorAsState(
+        if (connected) colors.primary.copy(alpha = 0.42f) else colors.outlineVariant.copy(alpha = 0.45f),
+        tween(if (motion) 260 else 0),
+        label = "activeServerBorder",
+    )
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
-        color = colors.surfaceContainerLow,
+        color = cardColor,
         contentColor = colors.onSurface,
-        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
+        border = BorderStroke(1.dp, cardBorder),
         shadowElevation = 2.dp,
     ) {
         Row(
@@ -655,23 +820,21 @@ private fun HomeActiveServerFooter(
                 .padding(horizontal = 12.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clickable(enabled = !probing, onClick = onPing),
-                shape = CircleShape,
-                color = colors.primary.copy(alpha = 0.13f),
+            Box(
+                Modifier
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onInspectServer)
+                    .padding(2.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        region?.flag?.takeIf { it.isNotEmpty() } ?: profile.protocol.label.take(2).uppercase(),
-                        style = if (region != null) MaterialTheme.typography.titleLarge else MaterialTheme.typography.labelLarge,
-                        color = colors.primary,
-                    )
-                }
+                NativeOutboundCountryBadge(
+                    countryCode = region?.code.orEmpty(),
+                    size = 48.dp,
+                    organization = profile.name,
+                )
             }
             Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(
                     chainSummary ?: profile.name,
                     style = MaterialTheme.typography.bodyLarge,
@@ -679,8 +842,40 @@ private fun HomeActiveServerFooter(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Surface(shape = RoundedCornerShape(10.dp), color = colors.primary.copy(alpha = 0.12f)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val displayedEndpoint = if (endpoint != null) {
+                        if (revealEndpoint) endpoint else obscureEndpoint(endpoint)
+                    } else {
+                        if (ru) "Нажмите для выбора сервера" else "Tap to choose server"
+                    }
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = endpoint != null) {
+                                if (haptics) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                revealEndpoint = !revealEndpoint
+                            },
+                    ) {
+                        Crossfade(
+                            targetState = displayedEndpoint,
+                            animationSpec = tween(if (motion) 180 else 0),
+                            label = "obscureHost",
+                        ) { shown ->
+                            Text(
+                                shown,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Surface(shape = RoundedCornerShape(10.dp), color = colors.primary.copy(alpha = 0.14f)) {
                         Text(
                             profile.protocol.label,
                             Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -689,22 +884,19 @@ private fun HomeActiveServerFooter(
                             color = colors.primary,
                         )
                     }
-                    Text(
-                        endpoint ?: (if (ru) "Нажмите для выбора сервера" else "Tap to choose server"),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
                 }
             }
-            Icon(
-                painterResource(R.drawable.settings_chevron),
-                null,
-                Modifier.padding(start = 8.dp).size(22.dp),
-                tint = colors.onSurfaceVariant,
-            )
+            Spacer(Modifier.width(8.dp))
+            if (probing) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.primary)
+            } else {
+                Icon(
+                    painterResource(R.drawable.settings_chevron),
+                    null,
+                    Modifier.size(22.dp),
+                    tint = colors.onSurfaceVariant,
+                )
+            }
         }
     }
 }
@@ -754,6 +946,13 @@ private fun HomeStatsCard(state: VetroffUiState, ru: Boolean) {
                     }
                 }
             }
+            if (state.smartSelection && state.profiles.entries.size > 1) {
+                Text(
+                    if (ru) "Умный выбор сервера включён" else "Smart server selection enabled",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
         }
     }
 }
@@ -773,23 +972,28 @@ private fun TrafficMetricBlock(
             Icon(painterResource(icon), null, Modifier.size(18.dp), tint = scheme.primary)
             Text(label, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
         }
+        val split = rate?.let { formatBytesSplit(it, ru) }
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                split?.first ?: "—",
+                style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+            )
+            if (split != null) {
+                Text(
+                    "${split.second}/${if (ru) "с" else "s"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 3.dp),
+                )
+            }
+        }
         Text(
-            rate?.let { formatBytes(it, ru) } ?: "—",
-            style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
-            maxLines = 1,
-        )
-        Text(
-            if (rate != null) (if (ru) "в секунду" else "per sec")
+            if (total != null) (if (ru) "За сеанс: " else "Session: ") + formatBytes(total, ru)
+            else if (rate != null) (if (ru) "Активный обмен" else "Active traffic")
             else (if (ru) "Ожидание трафика" else "Waiting for traffic"),
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant,
         )
-        if (total != null) {
-            Text(
-                (if (ru) "За сеанс: " else "Session: ") + formatBytes(total, ru),
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant,
-            )
-        }
     }
 }

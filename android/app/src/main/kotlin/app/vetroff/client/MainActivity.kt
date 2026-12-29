@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -16,6 +18,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
+import android.provider.Settings
 import android.text.format.DateFormat
 import android.widget.FrameLayout
 import android.widget.Toast
@@ -40,8 +43,10 @@ import app.vetroff.client.core.ProfileBackup
 import app.vetroff.client.core.ProfileTransfer
 import app.vetroff.client.core.Profiles
 import app.vetroff.client.core.Protocol
+import app.vetroff.client.core.ProxyConfig
 import app.vetroff.client.core.ReleaseChannel
 import app.vetroff.client.core.RouteExclusions
+import app.vetroff.client.core.ServerLatency
 import app.vetroff.client.core.ServerOrder
 import app.vetroff.client.core.ServerProbeResult
 import app.vetroff.client.core.SettingsTransfer
@@ -49,21 +54,31 @@ import app.vetroff.client.core.Subscription
 import app.vetroff.client.core.SubscriptionImport
 import app.vetroff.client.core.SubscriptionInterval
 import app.vetroff.client.core.TrafficFilterState
+import app.vetroff.client.core.fastestServer
 import app.vetroff.client.ui.AccentChoice
+import app.vetroff.client.ui.DiagnosticCheckItem
+import app.vetroff.client.ui.DiagnosticOutcome
 import app.vetroff.client.ui.ImportPreviewState
 import app.vetroff.client.ui.NativeBackground
 import app.vetroff.client.ui.PAGE_DIAGNOSTICS
 import app.vetroff.client.ui.PAGE_HOME
+import app.vetroff.client.ui.RefreshPhase
+import app.vetroff.client.ui.RegionalCatalogueLoader
 import app.vetroff.client.ui.ShareTarget
 import app.vetroff.client.ui.ThemeMode
 import app.vetroff.client.ui.VetroffActions
 import app.vetroff.client.ui.VetroffApp
 import app.vetroff.client.ui.VetroffTheme
 import app.vetroff.client.ui.VetroffUiState
+import com.vetroff.androidsdk.Androidsdk
 import org.json.JSONException
+import org.json.JSONObject
 import java.io.IOException
+import java.net.InetAddress
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 
 class MainActivity : ComponentActivity() {
     private lateinit var profiles: ProfileStore
@@ -72,6 +87,7 @@ class MainActivity : ComponentActivity() {
     private val diagnosticHistory by lazy { getSharedPreferences("diagnostic-history", MODE_PRIVATE) }
     private val worker = Executors.newSingleThreadExecutor()
     private val internetWorker = Executors.newSingleThreadExecutor()
+    private val speedWorker = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
 
     private var startupSplash: StartupSplash? = null
@@ -82,7 +98,12 @@ class MainActivity : ComponentActivity() {
     private var pendingLogExport: String? = null
     private var pendingSettingsSecrets = false
     private var internetSession: TunnelClient.Session? = null
+    private var speedJob: Future<*>? = null
+    private var diagJob: Future<*>? = null
     private var frozenLog: List<TunnelLog.Entry>? = null
+    private val clearRefreshPhase = Runnable {
+        uiState = uiState.copy(refreshTargetId = null, refreshPhase = null)
+    }
 
     private val probeDelegate = lazy {
         ServerProbeController(this) { publishProbeState() }
@@ -268,7 +289,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         startupSplash?.remove()
+        handler.removeCallbacks(clearRefreshPhase)
+        speedJob?.cancel(true)
+        diagJob?.cancel(true)
         if (probeDelegate.isInitialized()) serverProbes.close()
+        speedWorker.shutdownNow()
         internetWorker.shutdownNow()
         worker.shutdownNow()
         super.onDestroy()
@@ -311,9 +336,13 @@ class MainActivity : ComponentActivity() {
             language = AppLocale.current(this),
             reduceMotion = display.getBoolean("reduceMotion", false),
             haptics = display.getBoolean("haptics", true),
+            smartSelection = display.getBoolean("smartSelection", false),
+            signalStyle = display.getBoolean("signalStyle", false),
             dynamicNotification = display.getBoolean("dynamicNotification", true),
             subscriptionsAutoUpdate = SubscriptionUpdates.enabled(this),
             releaseChannel = ReleaseChannel.entries.firstOrNull { it.name == display.getString("releaseChannel", null) } ?: ReleaseChannel.STABLE,
+            privacyConfigured = display.getBoolean("privacyConfigured", false),
+            privacyCanRestore = display.contains("privacyBackupJson"),
             tunnelSettings = tunnelStore.read(),
             appRouting = profiles.appRouting(),
             excludedRoutes = tunnelStore.excludedRoutes(),
@@ -377,7 +406,8 @@ class MainActivity : ComponentActivity() {
         override fun importRawText(raw: String) = this@MainActivity.importRawText(raw)
         override fun confirmImportPreview() = this@MainActivity.confirmImportPreview()
         override fun dismissImportPreview() = this@MainActivity.dismissImportPreview()
-        override fun addSubscription(name: String, url: String) = this@MainActivity.addSubscription(name, url)
+        override fun addSubscription(name: String, url: String, autoRefresh: Boolean, interval: SubscriptionInterval) =
+            this@MainActivity.addSubscription(name, url, autoRefresh, interval)
         override fun refreshSubscription(subscription: Subscription) = this@MainActivity.refreshSubscription(subscription)
         override fun refreshAllSubscriptions() = this@MainActivity.refreshAllSubscriptions()
         override fun toggleSubscriptionAutoRefresh(subscription: Subscription) = this@MainActivity.toggleSubscriptionAutoRefresh(subscription)
@@ -393,6 +423,8 @@ class MainActivity : ComponentActivity() {
         override fun cancelProbes() = this@MainActivity.cancelProbes()
         override fun chooseFastestServer(candidates: List<Profile>) = this@MainActivity.chooseFastestServer(candidates)
         override fun setServerOrder(order: ServerOrder) = this@MainActivity.setServerOrder(order)
+        override fun setSignalStyle(enabled: Boolean) = this@MainActivity.setSignalStyle(enabled)
+        override fun setSmartSelection(enabled: Boolean) = this@MainActivity.setSmartSelection(enabled)
         override fun setThemeMode(mode: ThemeMode) = this@MainActivity.setThemeMode(mode)
         override fun setAccent(accent: AccentChoice) = this@MainActivity.setAccent(accent)
         override fun setLanguage(language: AppLanguage) = this@MainActivity.setLanguage(language)
@@ -401,6 +433,8 @@ class MainActivity : ComponentActivity() {
         override fun setDynamicNotification(enabled: Boolean) = this@MainActivity.setDynamicNotification(enabled)
         override fun setSubscriptionsAutoUpdate(enabled: Boolean) = this@MainActivity.setSubscriptionsAutoUpdate(enabled)
         override fun setReleaseChannel(channel: ReleaseChannel) = this@MainActivity.setReleaseChannel(channel)
+        override fun configurePrivacyPreset() = this@MainActivity.configurePrivacyPreset()
+        override fun restorePrivacyPreset() = this@MainActivity.restorePrivacyPreset()
         override fun saveTunnelSettings(settings: TunnelSettings) = this@MainActivity.saveTunnelSettings(settings)
         override fun saveAppRouting(routing: AppRouting, toastMessage: String?) = this@MainActivity.saveAppRouting(routing, toastMessage)
         override fun saveExcludedRoutes(ranges: List<IpRange>) = this@MainActivity.saveExcludedRoutes(ranges)
@@ -409,21 +443,29 @@ class MainActivity : ComponentActivity() {
         override fun refreshLanIp() = this@MainActivity.refreshLanIp()
         override fun saveChain(selection: ChainSelection) = this@MainActivity.saveChain(selection)
         override fun openAndroidVpnSettings() = this@MainActivity.openAndroidVpnSettings()
+        override fun openNotificationSettings() = this@MainActivity.openNotificationSettings()
+        override fun openBatterySettings() = this@MainActivity.openBatterySettings()
         override fun exportProfilesBackup() = this@MainActivity.exportProfilesBackup()
         override fun restoreProfilesBackup() = this@MainActivity.restoreProfilesBackup()
         override fun exportAppRoutingBackup() = this@MainActivity.exportAppRoutingBackup()
         override fun restoreAppRoutingBackup() = this@MainActivity.restoreAppRoutingBackup()
         override fun exportSettingsBackup(includeSecrets: Boolean) = this@MainActivity.exportSettingsBackup(includeSecrets)
+        override fun exportSettingsToClipboard(includeSecrets: Boolean) = this@MainActivity.exportSettingsToClipboard(includeSecrets)
         override fun importSettingsBackup() = this@MainActivity.importSettingsBackup()
+        override fun importSettingsFromClipboard() = this@MainActivity.importSettingsFromClipboard()
         override fun resetAllSettings() = this@MainActivity.resetAllSettings()
         override fun checkActiveInternet() = this@MainActivity.checkActiveInternet()
+        override fun runFullDiagnostics() = this@MainActivity.runFullDiagnostics()
+        override fun runSpeedTest() = this@MainActivity.runSpeedTest()
+        override fun cancelSpeedTest() = this@MainActivity.cancelSpeedTest()
         override fun clearCheckHistory() = this@MainActivity.clearCheckHistory()
-        override fun shareDiagnosticReport() = this@MainActivity.shareDiagnosticReport()
+        override fun shareDiagnosticReport(customReport: String?) = this@MainActivity.shareDiagnosticReport(customReport)
         override fun toggleLogsPaused() = this@MainActivity.toggleLogsPaused()
         override fun clearLogs() = this@MainActivity.clearLogs()
         override fun shareLogs(text: String) = this@MainActivity.shareLogs(text)
         override fun exportLogs(text: String) = this@MainActivity.exportLogs(text)
         override fun checkForUpdates() = this@MainActivity.checkForUpdates()
+        override fun copyAppInfo() = this@MainActivity.copyAppInfo()
         override fun openUrl(url: String) = this@MainActivity.openUrl(url)
         override fun readLicense(name: String): String? = this@MainActivity.readLicense(name)
         override fun toast(message: String) = this@MainActivity.toast(message)
@@ -436,8 +478,21 @@ class MainActivity : ComponentActivity() {
         if (canStop) {
             requestStop()
         } else {
-            val selected = profiles.read().selected ?: return
-            requestVpn(selected.id)
+            val state = profiles.read()
+            var target = state.selected ?: return
+            if (uiState.smartSelection && state.entries.size > 1) {
+                val best = fastestServer(state.entries, uiState.probeResults)
+                val currentProbe = uiState.probeResults[target]
+                val bestProbe = best?.let { uiState.probeResults[it] } as? ServerProbeResult.Success
+                val shouldSwitch = best != null && best.id != target.id && bestProbe != null && (
+                    currentProbe !is ServerProbeResult.Success || bestProbe.millis + 40 < currentProbe.millis
+                )
+                if (shouldSwitch && best != null) {
+                    updateProfiles { it.copy(selectedId = best.id) }
+                    target = best
+                }
+            }
+            requestVpn(target.id)
         }
     }
 
@@ -636,11 +691,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun importFromClipboard() {
+    private fun readClipboardText(): String? {
         val manager = getSystemService(ClipboardManager::class.java)
         val clip = manager?.primaryClip
-        val text = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).coerceToText(this)?.toString() else null
-        importRawText(text.orEmpty())
+        return if (clip != null && clip.itemCount > 0) clip.getItemAt(0).coerceToText(this)?.toString() else null
+    }
+
+    private fun importFromClipboard() {
+        importRawText(readClipboardText().orEmpty())
     }
 
     private fun importFromFile() {
@@ -697,20 +755,39 @@ class MainActivity : ComponentActivity() {
         uiState = uiState.copy(importPreview = null)
     }
 
-    private fun addSubscription(name: String, url: String) {
+    private fun addSubscription(
+        name: String,
+        url: String,
+        autoRefresh: Boolean = true,
+        interval: SubscriptionInterval = SubscriptionInterval.SIX_HOURS,
+    ) {
         if (profiles.read().subscriptions.any { it.url == url }) {
             toast(tr("Эта подписка уже добавлена.", "Subscription already exists."))
             return
         }
-        refreshInternal(Subscription(UUID.randomUUID().toString(), name, url), allowNew = true)
+        refreshInternal(
+            Subscription(UUID.randomUUID().toString(), name, url, autoRefresh = autoRefresh, interval = interval),
+            allowNew = true,
+        )
     }
 
     private fun refreshSubscription(subscription: Subscription) = refreshInternal(subscription, allowNew = false)
 
+    private fun finishRefreshPhase(targetId: String, ok: Boolean) {
+        handler.removeCallbacks(clearRefreshPhase)
+        uiState = uiState.copy(
+            loadingSubscription = false,
+            refreshTargetId = targetId,
+            refreshPhase = if (ok) RefreshPhase.SUCCESS else RefreshPhase.FAILURE,
+        )
+        handler.postDelayed(clearRefreshPhase, 1800L)
+    }
+
     private fun refreshAllSubscriptions() {
         val subs = profiles.read().subscriptions
         if (subs.isEmpty() || uiState.loadingSubscription) return
-        uiState = uiState.copy(loadingSubscription = true)
+        handler.removeCallbacks(clearRefreshPhase)
+        uiState = uiState.copy(loadingSubscription = true, refreshTargetId = "__all__", refreshPhase = RefreshPhase.UPDATING)
         worker.execute {
             var count = 0
             for (sub in subs) {
@@ -723,7 +800,7 @@ class MainActivity : ComponentActivity() {
             }
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread
-                uiState = uiState.copy(loadingSubscription = false)
+                finishRefreshPhase("__all__", count > 0)
                 SubscriptionUpdates.reconcile(this)
                 toast(tr("Обновлено подписок: $count из ${subs.size}", "Updated $count of ${subs.size} subscriptions"))
                 syncState()
@@ -736,13 +813,14 @@ class MainActivity : ComponentActivity() {
         val current = profiles.read().subscriptions.firstOrNull { it.id == subscription.id }
         if (current == null && !allowNew) return
         val requested = current ?: subscription
-        uiState = uiState.copy(loadingSubscription = true)
+        handler.removeCallbacks(clearRefreshPhase)
+        uiState = uiState.copy(loadingSubscription = true, refreshTargetId = requested.id, refreshPhase = RefreshPhase.UPDATING)
         worker.execute {
             val result = runCatching { SubscriptionImport.fetch(requested.url) }.getOrNull()
             val time = System.currentTimeMillis()
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread
-                uiState = uiState.copy(loadingSubscription = false)
+                finishRefreshPhase(requested.id, result != null)
                 val changed = runCatching {
                     profiles.update {
                         it.refreshSubscription(requested, result?.profiles, time, TunnelClient.activeProfileId,
@@ -832,6 +910,81 @@ class MainActivity : ComponentActivity() {
         syncState()
     }
 
+    private fun setSignalStyle(enabled: Boolean) {
+        display.edit().putBoolean("signalStyle", enabled).apply()
+        syncState()
+    }
+
+    private fun setSmartSelection(enabled: Boolean) {
+        display.edit().putBoolean("smartSelection", enabled).apply()
+        syncState()
+    }
+
+    private fun configurePrivacyPreset() {
+        if (!uiState.editable) {
+            toast(tr("Остановите VPN перед изменением настроек защиты.", "Disconnect VPN before changing privacy settings."))
+            return
+        }
+        val currentRouting = profiles.appRouting()
+        val currentFilters = tunnelStore.trafficFilters()
+        val currentTunnel = tunnelStore.read()
+        if (!display.contains("privacyBackupJson")) {
+            val backup = JSONObject()
+                .put("routing", String(AppRoutingBackup.encode(currentRouting), Charsets.UTF_8))
+                .put("blockAds", currentFilters.blockAds)
+                .put("blockTelemetry", currentFilters.blockTelemetry)
+                .put("blockMalware", currentFilters.blockMalware)
+                .put("autoRecover", currentTunnel.autoRecover)
+                .toString()
+            display.edit().putString("privacyBackupJson", backup).apply()
+        }
+        val catalogue = RegionalCatalogueLoader.load(this)
+        val installed = runCatching { packageManager.getInstalledApplications(0).mapTo(mutableSetOf()) { it.packageName } }
+            .getOrDefault(emptySet())
+        val detectedRu = catalogue.ruBypassPackages.filter { it in installed }
+        if (detectedRu.isNotEmpty()) {
+            profiles.setAppRouting(
+                currentRouting.copy(
+                    mode = AppRoutingMode.EXCLUDE,
+                    excluded = currentRouting.excluded + detectedRu,
+                ),
+            )
+        }
+        tunnelStore.saveTrafficFilters(
+            currentFilters.copy(blockAds = true, blockTelemetry = true, blockMalware = true),
+        )
+        tunnelStore.save(currentTunnel.copy(autoRecover = true))
+        display.edit().putBoolean("privacyConfigured", true).apply()
+        toast(tr("Защита настроена.", "Privacy preset applied."))
+        syncState()
+    }
+
+    private fun restorePrivacyPreset() {
+        if (!uiState.editable) {
+            toast(tr("Остановите VPN перед восстановлением.", "Disconnect VPN before restoring."))
+            return
+        }
+        val raw = display.getString("privacyBackupJson", null) ?: return
+        runCatching {
+            val backup = JSONObject(raw)
+            val routing = AppRoutingBackup.decode(backup.getString("routing"))
+            profiles.setAppRouting(routing)
+            val filters = tunnelStore.trafficFilters()
+            tunnelStore.saveTrafficFilters(
+                filters.copy(
+                    blockAds = backup.optBoolean("blockAds", false),
+                    blockTelemetry = backup.optBoolean("blockTelemetry", false),
+                    blockMalware = backup.optBoolean("blockMalware", false),
+                ),
+            )
+            val tunnel = tunnelStore.read()
+            tunnelStore.save(tunnel.copy(autoRecover = backup.optBoolean("autoRecover", false)))
+        }
+        display.edit().remove("privacyBackupJson").putBoolean("privacyConfigured", false).apply()
+        toast(tr("Предыдущие настройки восстановлены.", "Previous settings restored."))
+        syncState()
+    }
+
     private fun setThemeMode(mode: ThemeMode) {
         display.edit().putInt("theme", mode.ordinal).apply()
         syncState()
@@ -910,9 +1063,28 @@ class MainActivity : ComponentActivity() {
 
     private fun openAndroidVpnSettings() {
         try {
-            startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))
+            startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
         } catch (_: ActivityNotFoundException) {
             toast(tr("Настройки VPN недоступны.", "VPN settings unavailable."))
+        }
+    }
+
+    private fun openNotificationSettings() {
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+        runCatching { startActivity(intent) }.onFailure {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            }
+        }
+    }
+
+    private fun openBatterySettings() {
+        val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        runCatching { startActivity(intent) }.onFailure {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            }
         }
     }
 
@@ -926,7 +1098,30 @@ class MainActivity : ComponentActivity() {
         exportSettingsLauncher.launch(if (includeSecrets) "VetrOFF-settings-full.json" else "VetrOFF-settings.json")
     }
 
+    private fun exportSettingsToClipboard(includeSecrets: Boolean) {
+        val encoded = runCatching {
+            String(SettingsTransfer.encode(currentSettingsSnapshot(), includeSecrets), Charsets.UTF_8)
+        }.getOrNull()
+        if (encoded == null) toast(tr("Не удалось экспортировать настройки.", "Failed to export settings."))
+        else copySensitive("VetrOFF Settings", encoded)
+    }
+
     private fun importSettingsBackup() { importSettingsLauncher.launch(arrayOf("*/*")) }
+
+    private fun importSettingsFromClipboard() {
+        if (!uiState.editable) {
+            toast(tr("Остановите VPN перед импортом настроек.", "Disconnect VPN before importing settings."))
+            return
+        }
+        val raw = readClipboardText().orEmpty().trim()
+        if (raw.isEmpty()) {
+            toast(tr("Буфер обмена пуст.", "Clipboard is empty."))
+            return
+        }
+        val decoded = runCatching { SettingsTransfer.decode(raw) }.getOrNull()
+        if (decoded == null) toast(tr("В буфере нет корректных настроек VetrOFF.", "Clipboard does not contain valid VetrOFF settings."))
+        else applyImportedSettings(decoded)
+    }
 
     private fun resetAllSettings() {
         if (!uiState.editable) return
@@ -964,16 +1159,283 @@ class MainActivity : ComponentActivity() {
         syncState()
     }
 
-    private fun shareDiagnosticReport() {
+    private fun runFullDiagnostics() {
+        if (uiState.diagnosticBusy) return
+        diagJob?.cancel(true)
         val profile = uiState.activeOrSelectedProfile
-        val report = listOf(
-            "VetrOFF Client ${uiState.versionName} (${uiState.versionCode}) · Android ${Build.VERSION.RELEASE}",
-            "VPN · ${uiState.status.name}",
-            "Network · ${uiState.networkStatusText}",
-            "Protocol · ${profile?.protocol?.label ?: "—"}",
-            "TUN · ${uiState.appliedParameters ?: "—"}",
-        ).joinToString("\n")
+        val status = TunnelClient.status
+        val session = TunnelClient.readySession
+        val applied = TunnelClient.appliedParameters
+        val versionName = uiState.versionName
+        val versionCode = uiState.versionCode
+        uiState = uiState.copy(diagnosticBusy = true, diagnosticChecks = emptyList(), diagnosticReport = "")
+
+        val collected = mutableListOf<DiagnosticCheckItem>()
+        fun push(item: DiagnosticCheckItem) {
+            collected.add(item)
+            val snapshot = collected.toList()
+            runOnUiThread {
+                if (!isDestroyed && !isFinishing) {
+                    uiState = uiState.copy(diagnosticChecks = snapshot)
+                }
+            }
+        }
+
+        diagJob = internetWorker.submit {
+            // 1. Android Network
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val activeCaps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            val hasNet = activeCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            val netLabel = ConnectionDiagnostics.network(this)
+            push(
+                DiagnosticCheckItem(
+                    id = "network",
+                    titleRu = "Сеть Android",
+                    titleEn = "Android network",
+                    detailRu = netLabel,
+                    detailEn = netLabel,
+                    outcome = if (hasNet) DiagnosticOutcome.PASSED else DiagnosticOutcome.FAILED,
+                ),
+            )
+
+            // 2. System DNS
+            val dnsStart = System.nanoTime()
+            val dnsRes = runCatching { InetAddress.getByName("cloudflare.com").hostAddress }
+            val dnsMs = maxOf(1L, (System.nanoTime() - dnsStart) / 1_000_000L)
+            push(
+                DiagnosticCheckItem(
+                    id = "dns",
+                    titleRu = "Системный DNS",
+                    titleEn = "System DNS lookup",
+                    detailRu = dnsRes.getOrNull()?.let { "$it · $dnsMs мс" } ?: "Не удалось разрешить домен",
+                    detailEn = dnsRes.getOrNull()?.let { "$it · $dnsMs ms" } ?: "DNS resolution failed",
+                    outcome = if (dnsRes.isSuccess) DiagnosticOutcome.PASSED else DiagnosticOutcome.FAILED,
+                ),
+            )
+
+            // 3. Active Profile Config
+            val profileOk = profile != null && profile.protocol.accepts(profile.link) && (
+                profile.protocol != Protocol.VETROFF || runCatching { Androidsdk.validateLink(profile.link) }.isSuccess
+            )
+            push(
+                DiagnosticCheckItem(
+                    id = "profile",
+                    titleRu = "Конфигурация профиля",
+                    titleEn = "Profile configuration",
+                    detailRu = when {
+                        profile == null -> "Профиль не выбран"
+                        profileOk -> "${profile.name} · ${profile.protocol.label}"
+                        else -> "${profile.name}: ошибка формата ${profile.protocol.label}"
+                    },
+                    detailEn = when {
+                        profile == null -> "No profile selected"
+                        profileOk -> "${profile.name} · ${profile.protocol.label}"
+                        else -> "${profile.name}: invalid ${profile.protocol.label} config"
+                    },
+                    outcome = when {
+                        profile == null -> DiagnosticOutcome.SKIPPED
+                        profileOk -> DiagnosticOutcome.PASSED
+                        else -> DiagnosticOutcome.FAILED
+                    },
+                ),
+            )
+
+            // 4. Selected Server Latency Probe
+            if (profile != null && profileOk) {
+                val probeMs: Long? = runCatching<Long> {
+                    if (profile.protocol == Protocol.VETROFF) {
+                        Androidsdk.probeLatency(profile.link).takeIf { it in 1..9000 } ?: error("invalid")
+                    } else {
+                        SocksProcess.start(applicationContext, profile) { Thread.currentThread().isInterrupted }.use {
+                            ServerLatency.measure(it.port, ProxyConfig.USER, it.password)
+                        }
+                    }
+                }.getOrNull()
+                if (probeMs != null) {
+                    recordCheck(profile.protocol, Scope.PROFILE, Outcome.SUCCESS, probeMs)
+                } else {
+                    recordCheck(profile.protocol, Scope.PROFILE, Outcome.FAILED)
+                }
+                push(
+                    DiagnosticCheckItem(
+                        id = "server",
+                        titleRu = "Доступность сервера",
+                        titleEn = "Server reachability",
+                        detailRu = if (probeMs != null) "HTTPS 204 через ${profile.protocol.label}: $probeMs мс" else "Сервер не ответил",
+                        detailEn = if (probeMs != null) "HTTPS 204 via ${profile.protocol.label}: $probeMs ms" else "Server did not respond",
+                        outcome = if (probeMs != null) DiagnosticOutcome.PASSED else DiagnosticOutcome.FAILED,
+                    ),
+                )
+            } else {
+                push(
+                    DiagnosticCheckItem(
+                        id = "server",
+                        titleRu = "Доступность сервера",
+                        titleEn = "Server reachability",
+                        detailRu = "Пропущено (нет корректного профиля)",
+                        detailEn = "Skipped (no valid profile)",
+                        outcome = DiagnosticOutcome.SKIPPED,
+                    ),
+                )
+            }
+
+            // 5. VPN Tunnel & Core
+            push(
+                DiagnosticCheckItem(
+                    id = "vpn",
+                    titleRu = "Туннель VPN и ядро",
+                    titleEn = "VPN tunnel & core",
+                    detailRu = when (status) {
+                        ConnectionStatus.READY -> applied?.lines()?.firstOrNull() ?: "Локальный TUN активен"
+                        ConnectionStatus.FAILED -> "Туннель остановлен с ошибкой"
+                        else -> "VPN отключён"
+                    },
+                    detailEn = when (status) {
+                        ConnectionStatus.READY -> applied?.lines()?.firstOrNull() ?: "Local TUN active"
+                        ConnectionStatus.FAILED -> "Tunnel stopped with error"
+                        else -> "VPN disconnected"
+                    },
+                    outcome = when (status) {
+                        ConnectionStatus.READY -> DiagnosticOutcome.PASSED
+                        ConnectionStatus.FAILED -> DiagnosticOutcome.FAILED
+                        else -> DiagnosticOutcome.SKIPPED
+                    },
+                ),
+            )
+
+            // 6. Active Tunnel Internet (HTTPS 204)
+            if (session != null && profile != null) {
+                val activeRes = TunnelClient.checkInternet(applicationContext, session)
+                when (activeRes) {
+                    is ActiveInternetResult.Success -> recordCheck(profile.protocol, Scope.ACTIVE, Outcome.SUCCESS, activeRes.millis)
+                    ActiveInternetResult.Failed -> recordCheck(profile.protocol, Scope.ACTIVE, Outcome.FAILED)
+                    ActiveInternetResult.Unavailable -> recordCheck(profile.protocol, Scope.ACTIVE, Outcome.UNAVAILABLE)
+                    else -> Unit
+                }
+                push(
+                    DiagnosticCheckItem(
+                        id = "tunnel_net",
+                        titleRu = "Интернет через туннель",
+                        titleEn = "Internet via tunnel",
+                        detailRu = when (activeRes) {
+                            is ActiveInternetResult.Success -> "HTTPS 204 · ${activeRes.millis} мс"
+                            ActiveInternetResult.Unavailable -> "Прямой TUN AAR (используйте тест сервера)"
+                            else -> "Нет ответа через активный туннель"
+                        },
+                        detailEn = when (activeRes) {
+                            is ActiveInternetResult.Success -> "HTTPS 204 · ${activeRes.millis} ms"
+                            ActiveInternetResult.Unavailable -> "Direct TUN AAR (use server probe)"
+                            else -> "No response via active tunnel"
+                        },
+                        outcome = when (activeRes) {
+                            is ActiveInternetResult.Success -> DiagnosticOutcome.PASSED
+                            ActiveInternetResult.Unavailable -> DiagnosticOutcome.SKIPPED
+                            else -> DiagnosticOutcome.FAILED
+                        },
+                    ),
+                )
+            } else {
+                push(
+                    DiagnosticCheckItem(
+                        id = "tunnel_net",
+                        titleRu = "Интернет через туннель",
+                        titleEn = "Internet via tunnel",
+                        detailRu = "Подключите VPN для сквозной проверки",
+                        detailEn = "Connect VPN for end-to-end check",
+                        outcome = DiagnosticOutcome.SKIPPED,
+                    ),
+                )
+            }
+
+            val recentLogs = TunnelClient.logs(applicationContext).takeLast(12).joinToString("\n") { it.text() }
+            val report = buildString {
+                appendLine("VetrOFF Client $versionName ($versionCode)")
+                appendLine("Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) · ${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}")
+                appendLine("VPN: ${status.name} · Protocol: ${profile?.protocol?.label ?: "—"}")
+                appendLine("Network: $netLabel")
+                if (!applied.isNullOrBlank()) appendLine("TUN: ${applied.replace('\n', ' ')}")
+                appendLine()
+                appendLine("--- Checks ---")
+                for (c in collected) {
+                    appendLine("[${c.outcome.name}] ${c.titleEn}: ${c.detailEn}")
+                }
+                if (recentLogs.isNotBlank()) {
+                    appendLine()
+                    appendLine("--- Recent Logs ---")
+                    appendLine(recentLogs)
+                }
+            }.trim()
+
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                uiState = uiState.copy(diagnosticBusy = false, diagnosticReport = report)
+                syncState()
+            }
+        }
+    }
+
+    private fun runSpeedTest() {
+        val session = TunnelClient.readySession
+        if (session == null) {
+            toast(tr("Подключите VPN для теста скорости.", "Connect VPN to run speed test."))
+            return
+        }
+        if (uiState.speedTestBusy) return
+        speedJob?.cancel(true)
+        uiState = uiState.copy(speedTestBusy = true, speedTestMbps = null, speedTestFailed = false)
+        speedJob = speedWorker.submit {
+            val result = TunnelClient.measureDownloadSpeed(applicationContext, session)
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                when (result) {
+                    is TunnelClient.SpeedTestResult.Success -> {
+                        uiState = uiState.copy(
+                            speedTestBusy = false,
+                            speedTestMbps = String.format(Locale.US, "%.1f", result.mbps),
+                            speedTestFailed = false,
+                        )
+                    }
+                    TunnelClient.SpeedTestResult.Unavailable -> {
+                        uiState = uiState.copy(speedTestBusy = false, speedTestMbps = null, speedTestFailed = false)
+                        toast(tr("Тест скорости через SOCKS недоступен для VetroffProxy (прямой TUN AAR).", "In-app SOCKS speed test is unavailable for VetroffProxy (direct TUN AAR)."))
+                    }
+                    TunnelClient.SpeedTestResult.Failed -> {
+                        uiState = uiState.copy(speedTestBusy = false, speedTestMbps = null, speedTestFailed = true)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun cancelSpeedTest() {
+        speedJob?.cancel(true)
+        speedJob = null
+        uiState = uiState.copy(speedTestBusy = false)
+    }
+
+    private fun shareDiagnosticReport(customReport: String? = null) {
+        val report = customReport?.takeIf { it.isNotBlank() } ?: uiState.diagnosticReport.takeIf { it.isNotBlank() } ?: run {
+            val profile = uiState.activeOrSelectedProfile
+            listOf(
+                "VetrOFF Client ${uiState.versionName} (${uiState.versionCode}) · Android ${Build.VERSION.RELEASE}",
+                "VPN · ${uiState.status.name}",
+                "Network · ${uiState.networkStatusText}",
+                "Protocol · ${profile?.protocol?.label ?: "—"}",
+                "TUN · ${uiState.appliedParameters ?: "—"}",
+            ).joinToString("\n")
+        }
         shareText("VetrOFF Diagnostics", report)
+    }
+
+    private fun copyAppInfo() {
+        val cores = uiState.bundledCores.joinToString(", ") { "${it.first} ${it.second}" }
+        val info = buildString {
+            appendLine("VetrOFF Client ${uiState.versionName} (${uiState.versionCode})")
+            appendLine("Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
+            appendLine("ABI: ${Build.SUPPORTED_ABIS.joinToString()}")
+            if (cores.isNotBlank()) append("Cores: $cores")
+        }.trim()
+        copySensitive("VetrOFF App Info", info)
     }
 
     private fun toggleLogsPaused() {

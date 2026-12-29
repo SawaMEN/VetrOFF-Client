@@ -103,6 +103,11 @@ internal class SocksTunnel private constructor(private val directory: Path) : Au
         return ServerLatency.measure(proxy.port, USER, proxy.password)
     }
 
+    fun measureDownloadSpeedMbps(): Double {
+        val proxy = checkNotNull(core)
+        return ServerLatency.measureDownloadMbps(proxy.port, USER, proxy.password)
+    }
+
     override fun close() {
         var failure: Throwable? = null
         fun step(block: () -> Unit) {

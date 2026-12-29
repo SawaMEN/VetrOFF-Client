@@ -37,7 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
@@ -81,6 +81,7 @@ internal fun SettingsOverviewScreen(
     val ru = AppLocale.isRussian(context)
     var menuOpen by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
+    var confirmImportClip by remember { mutableStateOf(false) }
     var backupMenu by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
@@ -93,21 +94,35 @@ internal fun SettingsOverviewScreen(
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         DropdownMenuItem(
-                            text = { Text(if (ru) "Экспорт настроек (без паролей)" else "Export settings (anonymous)") },
-                            onClick = { menuOpen = false; actions.exportSettingsBackup(false) },
+                            text = { Text(if (ru) "Импорт из буфера" else "Import from clipboard") },
+                            enabled = state.editable,
+                            onClick = { menuOpen = false; confirmImportClip = true },
                         )
                         DropdownMenuItem(
-                            text = { Text(if (ru) "Экспорт настроек (полный)" else "Export settings (full)") },
-                            onClick = { menuOpen = false; actions.exportSettingsBackup(true) },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (ru) "Импорт настроек" else "Import settings") },
+                            text = { Text(if (ru) "Импорт из файла" else "Import from file") },
                             enabled = state.editable,
                             onClick = { menuOpen = false; actions.importSettingsBackup() },
                         )
                         HorizontalDivider()
                         DropdownMenuItem(
-                            text = { Text(if (ru) "Сбросить настройки" else "Reset settings") },
+                            text = { Text(if (ru) "Экспорт в буфер (без паролей)" else "Copy anonymous settings") },
+                            onClick = { menuOpen = false; actions.exportSettingsToClipboard(false) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (ru) "Экспорт в файл (без паролей)" else "Export anonymous file") },
+                            onClick = { menuOpen = false; actions.exportSettingsBackup(false) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (ru) "Экспорт в буфер (полный)" else "Copy full settings") },
+                            onClick = { menuOpen = false; actions.exportSettingsToClipboard(true) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (ru) "Экспорт в файл (полный)" else "Export full file") },
+                            onClick = { menuOpen = false; actions.exportSettingsBackup(true) },
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text(if (ru) "Сбросить настройки" else "Reset settings", color = MaterialTheme.colorScheme.error) },
                             enabled = state.editable,
                             onClick = { menuOpen = false; confirmReset = true },
                         )
@@ -204,6 +219,25 @@ internal fun SettingsOverviewScreen(
                     Text(if (ru) "Восстановить" else "Restore")
                 }
             },
+        )
+    }
+
+    if (confirmImportClip) {
+        AlertDialog(
+            onDismissRequest = { confirmImportClip = false },
+            title = { Text(if (ru) "Импорт настроек из буфера?" else "Import settings from clipboard?") },
+            text = {
+                Text(
+                    if (ru) "Текущие параметры туннеля, DNS, фильтров и оформления будут заменены значениями из буфера обмена. Профили и подписки сохранятся."
+                    else "Current tunnel, DNS, filter, and appearance settings will be replaced from the clipboard. Profiles and subscriptions stay intact."
+                )
+            },
+            confirmButton = {
+                NativeTextButton(onClick = { confirmImportClip = false; actions.importSettingsFromClipboard() }) {
+                    Text(if (ru) "Импортировать" else "Import")
+                }
+            },
+            dismissButton = { NativeTextButton(onClick = { confirmImportClip = false }) { Text(if (ru) "Отмена" else "Cancel") } },
         )
     }
 
@@ -358,12 +392,40 @@ internal fun GeneralSettingsScreen(
                     )
                     HorizontalDivider(Modifier.padding(start = 74.dp), color = scheme.outlineVariant.copy(alpha = 0.4f))
                     NativeSwitchRow(
+                        title = if (ru) "Умный выбор сервера" else "Smart server selection",
+                        summary = if (ru) "При подключении выбирать самый быстрый проверенный узел" else "Pick the fastest probed server automatically on connect",
+                        icon = R.drawable.native_flash,
+                        checked = state.smartSelection,
+                        enabled = true,
+                        onChange = actions::setSmartSelection,
+                    )
+                    HorizontalDivider(Modifier.padding(start = 74.dp), color = scheme.outlineVariant.copy(alpha = 0.4f))
+                    NativeSwitchRow(
                         title = if (ru) "Автообновление подписок" else "Auto-refresh subscriptions",
                         summary = if (ru) "Фоновое обновление по расписанию" else "Background refresh on schedule",
                         icon = R.drawable.native_arrow_down,
                         checked = state.subscriptionsAutoUpdate,
                         enabled = true,
                         onChange = actions::setSubscriptionsAutoUpdate,
+                    )
+                }
+            }
+
+            // System Settings shortcuts (matching hiddify-app GeneralSettingsScreen)
+            NativeSurface(Modifier.fillMaxWidth()) {
+                Column {
+                    NativeSettingsLink(
+                        title = if (ru) "Настройки уведомлений" else "Notification settings",
+                        icon = R.drawable.native_info,
+                        summary = if (ru) "Канал уведомления VPN в Android" else "Android VPN notification channel",
+                        onClick = actions::openNotificationSettings,
+                    )
+                    HorizontalDivider(Modifier.padding(start = 74.dp), color = scheme.outlineVariant.copy(alpha = 0.4f))
+                    NativeSettingsLink(
+                        title = if (ru) "Оптимизация батареи" else "Battery optimization",
+                        icon = R.drawable.privacy_security,
+                        summary = if (ru) "Защита фонового VPN-процесса от выгрузки" else "Keep background VPN process running reliably",
+                        onClick = actions::openBatterySettings,
                     )
                 }
             }
@@ -760,7 +822,7 @@ internal fun WifiGuideScreen(
 
     Column(Modifier.fillMaxSize()) {
         NativePageHeader(if (ru) "Подключение к Wi-Fi" else "Wi-Fi sharing guide", onBack)
-        ScrollableTabRow(
+        PrimaryScrollableTabRow(
             selectedTabIndex = pager.currentPage,
             containerColor = Color.Transparent,
             edgePadding = 16.dp,

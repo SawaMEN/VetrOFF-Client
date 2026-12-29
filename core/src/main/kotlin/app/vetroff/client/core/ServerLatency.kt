@@ -38,6 +38,57 @@ object ServerLatency {
     fun measure(port: Int, username: String, password: String): Long =
         firstAvailable { measureEndpoint(port, username, password, it) }
 
+    /** Measures actual download throughput (Mbps) through an authenticated SOCKS5 listener (up to 5 MB / 15 s). */
+    fun measureDownloadMbps(port: Int, username: String, password: String): Double {
+        val host = "speed.cloudflare.com"
+        val path = "/__down?bytes=5242880"
+        var totalBytes = 0L
+        var elapsedNanos = 0L
+        Socket().use { socket ->
+            val timeout = deadlines.schedule({ try { socket.close() } catch (_: Exception) {} }, 15, TimeUnit.SECONDS)
+            try {
+                socket.soTimeout = 10_000
+                socket.connect(InetSocketAddress(ProxyConfig.HOST, port), 1500)
+                authenticate(socket, username, password)
+                connect(socket, host, 443)
+                val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                (factory.createSocket(socket, host, 443, true) as SSLSocket).use { tls ->
+                    tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                    tls.startHandshake()
+                    tls.outputStream.write(
+                        ("GET $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: VetrOFF-Client\r\n" +
+                            "Accept-Encoding: identity\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII),
+                    )
+                    tls.outputStream.flush()
+                    val input = tls.inputStream.buffered(16 * 1024)
+                    val status = readStatusLine(input)
+                    if (!status.startsWith("HTTP/1.") || status.substringAfter(' ').substringBefore(' ') != "200") {
+                        throw IOException("Unexpected speed test HTTP status: $status")
+                    }
+                    // Consume HTTP response headers until blank line.
+                    while (true) {
+                        val header = readStatusLine(input)
+                        if (header.isEmpty()) break
+                    }
+                    val start = System.nanoTime()
+                    val buffer = ByteArray(16 * 1024)
+                    while (!Thread.currentThread().isInterrupted) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        totalBytes += read
+                    }
+                    elapsedNanos = System.nanoTime() - start
+                }
+            } finally {
+                timeout.cancel(false)
+            }
+        }
+        if (Thread.currentThread().isInterrupted) throw InterruptedException()
+        if (totalBytes <= 0L || elapsedNanos <= 0L) throw IOException("No speed test data received")
+        val seconds = elapsedNanos / 1_000_000_000.0
+        return (totalBytes * 8.0) / (seconds * 1_000_000.0)
+    }
+
     internal fun firstAvailable(attempt: (URI) -> Long): Long {
         var lastFailure: IOException? = null
         for (url in probeUrls) {
@@ -56,7 +107,7 @@ object ServerLatency {
         val path = endpoint.rawPath
         val start = System.nanoTime()
         Socket().use { socket ->
-            val timeout = deadlines.schedule({ runCatching { socket.close() }; Unit }, 7, TimeUnit.SECONDS)
+            val timeout = deadlines.schedule({ try { socket.close() } catch (_: Exception) {} }, 7, TimeUnit.SECONDS)
             try {
                 socket.soTimeout = 5000
                 socket.connect(InetSocketAddress(ProxyConfig.HOST, port), 1000)

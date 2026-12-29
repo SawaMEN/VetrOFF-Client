@@ -597,6 +597,20 @@ class TunnelService : VpnService() {
             return Bundle().apply { millis?.let { putLong("millis", it) } }
         }
 
+        internal fun measureDownloadSpeed(expected: Bundle): Bundle? {
+            val expectedRevision = expected.getLong("revision", -1)
+            if (expected.getLong("process", -1) != processStartedAt) return null
+            if (status != ConnectionStatus.READY || revision != expectedRevision) return null
+            val proxy = activeSocks ?: return Bundle().apply { putBoolean("unavailable", true) }
+            val mbps = try {
+                proxy.measureDownloadSpeedMbps()
+            } catch (_: Exception) {
+                null
+            }
+            if (status != ConnectionStatus.READY || revision != expectedRevision || activeSocks !== proxy) return null
+            return Bundle().apply { mbps?.let { putDouble("mbps", it) } }
+        }
+
         internal fun snapshot() = Bundle().apply {
             putString("status", status.name)
             putString("profile", activeProfileId)

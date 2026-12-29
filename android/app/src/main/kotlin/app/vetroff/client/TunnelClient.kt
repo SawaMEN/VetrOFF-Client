@@ -42,6 +42,12 @@ internal object TunnelClient {
     val readySession: Session?
         get() = if (status == ConnectionStatus.READY) Session(process, revision) else null
 
+    sealed interface SpeedTestResult {
+        data class Success(val mbps: Double) : SpeedTestResult
+        data object Failed : SpeedTestResult
+        data object Unavailable : SpeedTestResult
+    }
+
     fun checkInternet(context: Context, session: Session): ActiveInternetResult {
         val token = Bundle().apply {
             putLong("process", session.process)
@@ -52,6 +58,19 @@ internal object TunnelClient {
             result.getBoolean("unavailable") -> ActiveInternetResult.Unavailable
             result.containsKey("millis") -> ActiveInternetResult.Success(result.getLong("millis"))
             else -> ActiveInternetResult.Failed
+        }
+    }
+
+    fun measureDownloadSpeed(context: Context, session: Session): SpeedTestResult {
+        val token = Bundle().apply {
+            putLong("process", session.process)
+            putLong("revision", session.revision)
+        }
+        val result = call(context, "speedTest", token) ?: return SpeedTestResult.Unavailable
+        return when {
+            result.getBoolean("unavailable") -> SpeedTestResult.Unavailable
+            result.containsKey("mbps") -> SpeedTestResult.Success(result.getDouble("mbps"))
+            else -> SpeedTestResult.Failed
         }
     }
 
@@ -214,6 +233,7 @@ class TunnelStateProvider : ContentProvider() {
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? = when (method) {
         "state" -> TunnelService.snapshot()
         "checkInternet" -> extras?.let { TunnelService.checkInternet(it) }
+        "speedTest" -> extras?.let { TunnelService.measureDownloadSpeed(it) }
         "logs" -> Bundle().apply {
             val process = TunnelService.snapshot().getLong("process")
             val known = if (extras != null && extras.getLong("process") == process) extras.getLong("revision", -1) else -1L

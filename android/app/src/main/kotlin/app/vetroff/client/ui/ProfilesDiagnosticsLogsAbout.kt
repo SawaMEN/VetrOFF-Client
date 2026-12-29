@@ -1,33 +1,47 @@
 package app.vetroff.client.ui
 
 import android.text.format.DateFormat
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -45,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -71,6 +86,7 @@ import app.vetroff.client.core.Subscription
 import app.vetroff.client.core.SubscriptionInterval
 import app.vetroff.client.subscriptionSummary
 
+/** Exact Material 3 port of hiddify-app's NativeProfilesScreen (Scaffold + ExtendedFAB + Sort & Update All + NativeProfileTile cards). */
 @Composable
 internal fun ProfilesScreen(
     state: VetroffUiState,
@@ -82,136 +98,198 @@ internal fun ProfilesScreen(
     val context = LocalContext.current
     val ru = AppLocale.isRussian(context)
     var search by rememberSaveable { mutableStateOf("") }
-    var activeSubMenu by remember { mutableStateOf<Subscription?>(null) }
-    val groups = remember(state.profiles, search) { state.profiles.profileGroups(search) }
+    var sortModeName by rememberSaveable { mutableStateOf(ProfileSortMode.DEFAULT.name) }
+    var sortAscending by rememberSaveable { mutableStateOf(true) }
+    var sortDialogOpen by remember { mutableStateOf(false) }
+    var editingProfile by remember { mutableStateOf<Profile?>(null) }
+    var infoProfile by remember { mutableStateOf<Profile?>(null) }
+    var subIntervalDialog by remember { mutableStateOf<Subscription?>(null) }
 
-    Column(Modifier.fillMaxSize()) {
-        NativePageHeader(
-            title = if (ru) "Профили" else "Profiles",
-            onBack = onBack,
-            actions = {
-                if (state.profiles.subscriptions.isNotEmpty()) {
-                    IconButton(onClick = actions::refreshAllSubscriptions, enabled = !state.loadingSubscription) {
-                        Icon(painterResource(R.drawable.native_refresh), contentDescription = "Refresh all")
-                    }
+    val sortMode = ProfileSortMode.entries.firstOrNull { it.name == sortModeName } ?: ProfileSortMode.DEFAULT
+    val groups = remember(state.profiles, search, sortMode, sortAscending) {
+        state.profiles.profileGroups(search).map { grp ->
+            val sorted = when (sortMode) {
+                ProfileSortMode.DEFAULT -> if (sortAscending) grp.profiles else grp.profiles.reversed()
+                ProfileSortMode.NAME -> {
+                    val base = grp.profiles.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+                    if (sortAscending) base else base.reversed()
                 }
-                IconButton(onClick = onOpenAdd, enabled = state.editable) {
-                    Icon(painterResource(R.drawable.home_add), contentDescription = "Add")
-                }
-            },
-        )
-        Column(
-            Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            OutlinedTextField(
-                value = search,
-                onValueChange = { search = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text(if (ru) "Название, протокол или подписка" else "Name, protocol, or subscription") },
-                leadingIcon = { Icon(painterResource(R.drawable.native_search), null, Modifier.size(20.dp)) },
-                singleLine = true,
-                shape = MaterialTheme.shapes.medium,
-            )
-            if (groups.isEmpty()) {
-                Text(
-                    if (ru) "Профилей пока нет." else "No profiles yet.",
-                    Modifier.padding(vertical = 24.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            }
+            grp.copy(profiles = sorted)
+        }
+    }
+
+    Scaffold(
+        containerColor = Color.Transparent,
+        floatingActionButton = {
+            if (state.editable) {
+                ExtendedFloatingActionButton(
+                    onClick = onOpenAdd,
+                    icon = { Icon(painterResource(R.drawable.home_add), contentDescription = null) },
+                    text = { Text(if (ru) "Добавить профиль" else "Add profile") },
                 )
             }
-            for (group in groups) {
-                val sub = group.subscription
-                if (sub == null) {
+        },
+    ) { innerPadding ->
+        Column(Modifier.fillMaxSize().padding(innerPadding)) {
+            NativePageHeader(
+                title = if (ru) "Профили" else "Profiles",
+                onBack = onBack,
+                actions = {
+                    IconButton(onClick = { sortDialogOpen = true }) {
+                        Icon(painterResource(R.drawable.native_sort), contentDescription = if (ru) "Сортировка" else "Sort")
+                    }
+                    if (state.profiles.subscriptions.isNotEmpty()) {
+                        IconButton(onClick = actions::refreshAllSubscriptions, enabled = !state.loadingSubscription) {
+                            NativeRefreshMotionIcon(phase = if (state.refreshTargetId == "__all__") state.refreshPhase else null)
+                        }
+                    }
+                },
+            )
+            Column(
+                Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 92.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text(if (ru) "Название, протокол или подписка" else "Name, protocol, or subscription") },
+                    leadingIcon = { Icon(painterResource(R.drawable.native_search), null, Modifier.size(20.dp)) },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                )
+                if (groups.isEmpty()) {
                     Text(
-                        if (ru) "Локальные профили" else "Local profiles",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(top = 6.dp),
+                        if (ru) "Профилей пока нет." else "No profiles yet.",
+                        Modifier.padding(vertical = 24.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                } else {
-                    NativeSurface(Modifier.fillMaxWidth()) {
-                        NativeSettingsLink(
-                            title = sub.name,
-                            icon = R.drawable.native_arrow_down,
-                            summary = "${subscriptionSummary(context, sub)} · ${group.serverCount}",
-                            enabled = !state.loadingSubscription,
-                            onClick = { activeSubMenu = sub },
+                }
+                for (group in groups) {
+                    val sub = group.subscription
+                    if (sub == null) {
+                        Text(
+                            if (ru) "Локальные профили" else "Local profiles",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 6.dp, start = 4.dp),
+                        )
+                    } else {
+                        SubscriptionHeaderCard(
+                            subscription = sub,
+                            serverCount = group.serverCount,
+                            refreshPhase = if (state.refreshTargetId == sub.id || state.refreshTargetId == "__all__") state.refreshPhase else null,
+                            busy = state.loadingSubscription,
+                            editable = state.editable,
+                            ru = ru,
+                            onRefresh = { actions.refreshSubscription(sub) },
+                            onShare = { actions.openShare(ShareTarget(sub.id, sub.name, sub.url, isSubscription = true)) },
+                            onToggleAuto = { subIntervalDialog = sub },
+                            onDelete = { actions.deleteSubscription(sub) },
                         )
                     }
-                }
-                for (profile in group.profiles) {
-                    val selected = profile.id == state.profiles.selectedId
-                    val region = ServerRegionDetector.detect(profile.name)
-                    NativeSurface(Modifier.fillMaxWidth()) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenDetails(profile) }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (region != null) {
-                                Text(region.flag, style = MaterialTheme.typography.titleLarge)
-                                Spacer(Modifier.width(12.dp))
-                            } else {
-                                NativeIconBadge(R.drawable.settings_view_list)
-                                Spacer(Modifier.width(12.dp))
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text(profile.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val marker = if (selected) (if (ru) " · Выбран" else " · Selected") else ""
-                                Text(profile.protocol.label + marker, style = MaterialTheme.typography.bodySmall, color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Icon(painterResource(R.drawable.native_chevron), null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                    for (profile in group.profiles) {
+                        val selected = profile.id == state.profiles.selectedId
+                        ProfileTileCard(
+                            profile = profile,
+                            selected = selected,
+                            editable = state.editable,
+                            ru = ru,
+                            onSelect = { onOpenDetails(profile) },
+                            onInfo = { infoProfile = profile },
+                            onShare = { actions.openShare(ShareTarget(profile.id, profile.name, ProfileTransfer.text(profile))) },
+                            onDetails = { onOpenDetails(profile) },
+                            onEdit = { editingProfile = profile },
+                            onDelete = { actions.deleteProfile(profile) },
+                        )
                     }
                 }
             }
         }
     }
 
-    activeSubMenu?.let { sub ->
+    if (sortDialogOpen) {
         AlertDialog(
-            onDismissRequest = { activeSubMenu = null },
-            title = { Text(sub.name) },
+            onDismissRequest = { sortDialogOpen = false },
+            title = { Text(if (ru) "Сортировка профилей" else "Sort profiles") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NativeButton(onClick = { activeSubMenu = null; actions.refreshSubscription(sub) }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (ru) "Обновить сейчас" else "Refresh now")
-                    }
-                    NativeOutlinedButton(onClick = { activeSubMenu = null; actions.toggleSubscriptionAutoRefresh(sub) }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (sub.autoRefresh) (if (ru) "Отключить автообновление" else "Disable auto-refresh") else (if (ru) "Включить автообновление" else "Enable auto-refresh"))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (interval in SubscriptionInterval.entries) {
-                            FilterChip(
-                                selected = sub.interval == interval,
-                                onClick = { actions.setSubscriptionInterval(sub, interval); activeSubMenu = null },
-                                label = { Text("${interval.hours}h") },
-                            )
-                        }
-                    }
-                    NativeOutlinedButton(
-                        onClick = {
-                            activeSubMenu = null
-                            actions.openShare(ShareTarget(sub.id, sub.name, sub.url, isSubscription = true))
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(if (ru) "Поделиться подпиской" else "Share subscription") }
-                    if (state.editable) {
-                        NativeTextButton(onClick = { activeSubMenu = null; actions.deleteSubscription(sub) }, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (ru) "Удалить подписку" else "Delete subscription", color = MaterialTheme.colorScheme.error)
+                    listOf(
+                        ProfileSortMode.DEFAULT to (if (ru) "По умолчанию" else "Default"),
+                        ProfileSortMode.NAME to (if (ru) "По имени" else "By name"),
+                    ).forEach { (mode, label) ->
+                        val active = sortMode == mode
+                        Surface(
+                            onClick = {
+                                if (active) sortAscending = !sortAscending
+                                else {
+                                    sortModeName = mode.name
+                                    sortAscending = true
+                                }
+                            },
+                            shape = MaterialTheme.shapes.medium,
+                            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                        ) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                                if (active) Text(if (sortAscending) "↑" else "↓", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                            }
                         }
                     }
                 }
             },
-            confirmButton = {},
-            dismissButton = { NativeTextButton(onClick = { activeSubMenu = null }) { Text(if (ru) "Закрыть" else "Close") } },
+            confirmButton = { NativeTextButton(onClick = { sortDialogOpen = false }) { Text("OK") } },
+        )
+    }
+
+    subIntervalDialog?.let { sub ->
+        AlertDialog(
+            onDismissRequest = { subIntervalDialog = null },
+            title = { Text(sub.name) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(subscriptionSummary(context, sub), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (ru) "Автообновление" else "Auto-refresh", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                        Switch(checked = sub.autoRefresh, onCheckedChange = { actions.toggleSubscriptionAutoRefresh(sub); subIntervalDialog = null })
+                    }
+                    Text(if (ru) "Интервал обновления" else "Refresh interval", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (interval in SubscriptionInterval.entries) {
+                            FilterChip(
+                                selected = sub.interval == interval,
+                                onClick = { actions.setSubscriptionInterval(sub, interval); subIntervalDialog = null },
+                                label = { Text("${interval.hours}${if (ru) "ч" else "h"}") },
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = { NativeTextButton(onClick = { subIntervalDialog = null }) { Text("OK") } },
+        )
+    }
+
+    editingProfile?.let { target ->
+        ProfileEditorDialog(
+            profile = target,
+            onSave = { title, proto, link -> actions.saveManualProfile(target, title, proto, link) },
+            onDismiss = { editingProfile = null },
+        )
+    }
+
+    infoProfile?.let { target ->
+        ServerInfoDialog(
+            profile = target,
+            selected = target.id == state.profiles.selectedId,
+            probe = state.probeResults[target],
+            ru = ru,
+            onOpenDetails = { onOpenDetails(target) },
+            onDismiss = { infoProfile = null },
         )
     }
 }
@@ -255,9 +333,15 @@ internal fun ProfileDetailsScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             NativeSurface(Modifier.fillMaxWidth()) {
+                val region = remember(profile.name) { ServerRegionDetector.detect(profile.name) }
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(profile.name, style = MaterialTheme.typography.titleLarge)
-                    Text(profile.protocol.label + (endpoint?.let { " · $it" } ?: ""), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        NativeOutboundCountryBadge(region?.code.orEmpty(), size = 44.dp, organization = profile.name)
+                        Column(Modifier.weight(1f)) {
+                            Text(profile.name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(profile.protocol.label + (endpoint?.let { " · $it" } ?: ""), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
                     Text(ConnectionDiagnostics.probe(probe), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -803,6 +887,7 @@ internal fun ProfileDetailsScreen(
     }
 }
 
+/** Exact Material 3 port of hiddify-app's NativeDiagnosticsScreen (6-stage check pipeline + Download speed test + Report preview). */
 @Composable
 internal fun DiagnosticsScreen(
     state: VetroffUiState,
@@ -812,19 +897,162 @@ internal fun DiagnosticsScreen(
 ) {
     val context = LocalContext.current
     val ru = AppLocale.isRussian(context)
+    val scheme = MaterialTheme.colorScheme
+    val motion = LocalVetroffMotionEnabled.current
     val profile = state.activeOrSelectedProfile
     var historyDialog by remember { mutableStateOf(false) }
+    var reportPreviewOpen by remember { mutableStateOf(false) }
+
+    val fallbackReport = remember(state.versionName, state.status, state.networkStatusText, profile, state.appliedParameters, state.diagnosticReport) {
+        state.diagnosticReport.ifBlank {
+            listOf(
+                "VetrOFF Client ${state.versionName} (${state.versionCode})",
+                "VPN: ${state.status.name}",
+                "Network: ${state.networkStatusText}",
+                "Protocol: ${profile?.protocol?.label ?: "—"}",
+                "TUN: ${state.appliedParameters ?: "—"}",
+            ).joinToString("\n")
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
-        NativePageHeader(if (ru) "Диагностика" else "Diagnostics", onBack)
+        NativePageHeader(
+            title = if (ru) "Диагностика" else "Diagnostics",
+            onBack = onBack,
+            actions = {
+                IconButton(onClick = { reportPreviewOpen = true }) {
+                    Icon(painterResource(R.drawable.native_report_share), contentDescription = if (ru) "Отчёт" else "Report")
+                }
+            },
+        )
         Column(
             Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // 1. Automated 6-Stage Diagnostic Pipeline Card
+            NativeSurface(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        NativeIconBadge(R.drawable.home_health)
+                        Column(Modifier.weight(1f)) {
+                            Text(if (ru) "Комплексная проверка" else "Full connection check", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                if (ru) "Сеть Android → DNS → Профиль → Сервер → VPN → Интернет"
+                                else "Network → DNS → Profile → Server → VPN → Internet",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (state.diagnosticBusy) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    NativeButton(
+                        onClick = actions::runFullDiagnostics,
+                        enabled = !state.diagnosticBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(painterResource(R.drawable.native_diagnostic_play), null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (state.diagnosticBusy) (if (ru) "Выполняется проверка…" else "Running diagnostics…")
+                            else (if (ru) "Запустить диагностику" else "Run diagnostics"),
+                        )
+                    }
+                    if (state.diagnosticChecks.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            state.diagnosticChecks.forEachIndexed { idx, check ->
+                                AnimatedVisibility(
+                                    visible = true,
+                                    enter = fadeIn(tween(if (motion) 180 else 0, delayMillis = if (motion) idx * 40 else 0)) +
+                                        slideInVertically(tween(if (motion) 180 else 0)) { it / 5 },
+                                ) {
+                                    DiagnosticCheckRow(check, ru)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Download Speed Test & Active Tunnel Check Card
+            NativeSurface(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        NativeIconBadge(R.drawable.native_proxy_speedometer)
+                        Column(Modifier.weight(1f)) {
+                            Text(if (ru) "Тест скорости загрузки" else "Download speed test", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                when {
+                                    state.speedTestBusy -> if (ru) "Измерение скорости через VPN (до 5 МБ)…" else "Measuring download via VPN (up to 5 MB)…"
+                                    state.speedTestMbps != null -> if (ru) "Средняя скорость через туннель" else "Average tunnel throughput"
+                                    state.speedTestFailed -> if (ru) "Не удалось измерить скорость" else "Speed test failed"
+                                    state.status != ConnectionStatus.READY -> if (ru) "Подключите VPN для запуска теста" else "Connect VPN to run speed test"
+                                    else -> if (ru) "Cloudflare 5 МБ через активное ядро" else "Cloudflare 5 MB through active core"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (state.speedTestFailed) scheme.error else scheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (state.speedTestBusy) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    state.speedTestMbps?.let { mbps ->
+                        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                mbps,
+                                style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Bold,
+                                color = scheme.primary,
+                            )
+                            Text(
+                                "Mbps",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = scheme.onSurfaceVariant,
+                                modifier = Modifier.padding(bottom = 4.dp),
+                            )
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (state.speedTestBusy) {
+                            NativeOutlinedButton(onClick = actions::cancelSpeedTest, modifier = Modifier.weight(1f)) {
+                                Text(if (ru) "Отмена" else "Cancel")
+                            }
+                        } else {
+                            NativeButton(
+                                onClick = actions::runSpeedTest,
+                                enabled = state.status == ConnectionStatus.READY && profile?.protocol != Protocol.VETROFF,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(if (ru) "Тест скорости" else "Speed test")
+                            }
+                        }
+                        if (profile != null && profile.protocol != Protocol.VETROFF) {
+                            NativeOutlinedButton(
+                                onClick = actions::checkActiveInternet,
+                                enabled = state.status == ConnectionStatus.READY && !state.checkingInternet,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(if (state.checkingInternet) "…" else (if (ru) "HTTPS 204" else "HTTPS 204"))
+                            }
+                        }
+                    }
+                    if (state.internetResult != null) {
+                        Text(
+                            ConnectionDiagnostics.internet(state.internetResult),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            // 3. Live System & TUN Details
             DiagCard(if (ru) "Состояние VPN" else "VPN state", state.status.name)
             DiagCard(if (ru) "Сеть Android" else "Android network", state.networkStatusText)
             DiagCard(if (ru) "Профиль" else "Profile", profile?.let { "${it.name} · ${it.protocol.label}" } ?: "—")
@@ -832,61 +1060,63 @@ internal fun DiagnosticsScreen(
             if (profile?.protocol == Protocol.VETROFF && !state.vetroffStatusJson.isNullOrBlank() && state.vetroffStatusJson != "{}") {
                 DiagCard("VetroffProxy AAR", state.vetroffStatusJson)
             }
-            if (profile != null && profile.protocol != Protocol.VETROFF) {
-                NativeSurface(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(if (ru) "Интернет через активное ядро" else "Active core internet check", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            if (state.status != ConnectionStatus.READY) (if (ru) "Подключите VPN" else "Connect VPN first")
-                            else ConnectionDiagnostics.internet(state.internetResult),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        NativeButton(
-                            onClick = actions::checkActiveInternet,
-                            enabled = state.status == ConnectionStatus.READY && !state.checkingInternet,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text(if (ru) "Проверить интернет через VPN" else "Test internet via VPN") }
-                    }
-                }
-            }
-            if (profile != null) {
-                NativeSurface(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(if (ru) "Тест выбранного сервера" else "Selected server probe", style = MaterialTheme.typography.titleSmall)
-                        Text(ConnectionDiagnostics.probe(state.probeResults[profile]), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        NativeOutlinedButton(
-                            onClick = { if (state.probing) actions.cancelProbes() else actions.testServer(profile) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text(if (state.probing) (if (ru) "Остановить" else "Cancel") else (if (ru) "Проверить сервер" else "Probe server")) }
-                    }
-                }
-            }
+
+            // 4. History, Logs & Report Preview Links
             NativeSurface(Modifier.fillMaxWidth()) {
                 Column {
                     NativeSettingsLink(
+                        title = if (ru) "Предпросмотр и отправка отчёта" else "Preview & share report",
+                        icon = R.drawable.native_report_share,
+                        summary = if (ru) "Обезличенный отчёт без ссылок и паролей" else "Sanitized report without secrets",
+                        onClick = { reportPreviewOpen = true },
+                    )
+                    HorizontalDivider(Modifier.padding(start = 74.dp), color = scheme.outlineVariant.copy(alpha = 0.4f))
+                    NativeSettingsLink(
                         title = if (ru) "История проверок" else "Check history",
-                        icon = R.drawable.settings_view_list,
+                        icon = R.drawable.native_history,
                         summary = "${state.checkHistory.size} / 20",
                         onClick = { historyDialog = true },
                     )
-                    HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    HorizontalDivider(Modifier.padding(start = 74.dp), color = scheme.outlineVariant.copy(alpha = 0.4f))
                     NativeSettingsLink(
                         title = if (ru) "Журнал подключения" else "Connection logs",
                         icon = R.drawable.settings_description,
                         summary = "${state.logs.size}",
                         onClick = onOpenLogs,
                     )
-                    HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    NativeSettingsLink(
-                        title = if (ru) "Поделиться отчётом" else "Share report",
-                        icon = R.drawable.native_quick_share,
-                        summary = if (ru) "Без ссылок и паролей" else "Sanitized report",
-                        onClick = actions::shareDiagnosticReport,
-                    )
                 }
             }
         }
+    }
+
+    if (reportPreviewOpen) {
+        AlertDialog(
+            onDismissRequest = { reportPreviewOpen = false },
+            title = { Text(if (ru) "Диагностический отчёт" else "Diagnostic report") },
+            text = {
+                SelectionContainer {
+                    Text(
+                        fallbackReport,
+                        modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    )
+                }
+            },
+            confirmButton = {
+                NativeTextButton(onClick = {
+                    reportPreviewOpen = false
+                    actions.shareDiagnosticReport(fallbackReport)
+                }) { Text(if (ru) "Поделиться" else "Share") }
+            },
+            dismissButton = {
+                Row {
+                    NativeTextButton(onClick = {
+                        actions.copySensitive("Diagnostic Report", fallbackReport)
+                    }) { Text(if (ru) "Копировать" else "Copy") }
+                    NativeTextButton(onClick = { reportPreviewOpen = false }) { Text(if (ru) "Закрыть" else "Close") }
+                }
+            },
+        )
     }
 
     if (historyDialog) {
@@ -916,6 +1146,28 @@ internal fun DiagnosticsScreen(
 }
 
 @Composable
+private fun DiagnosticCheckRow(item: DiagnosticCheckItem, ru: Boolean) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(shape = MaterialTheme.shapes.medium, color = scheme.surfaceContainer) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            when (item.outcome) {
+                DiagnosticOutcome.PASSED -> Icon(painterResource(R.drawable.native_check), null, Modifier.size(20.dp), tint = Color(0xFF4CAF50))
+                DiagnosticOutcome.FAILED -> Icon(painterResource(R.drawable.privacy_error), null, Modifier.size(20.dp), tint = scheme.error)
+                DiagnosticOutcome.SKIPPED -> Box(Modifier.size(12.dp).background(scheme.outline, CircleShape))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(if (ru) item.titleRu else item.titleEn, style = MaterialTheme.typography.titleSmall)
+                Text(if (ru) item.detailRu else item.detailEn, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
 private fun DiagCard(title: String, value: String) {
     NativeSurface(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -925,10 +1177,12 @@ private fun DiagCard(title: String, value: String) {
     }
 }
 
+/** Exact Material 3 port of hiddify-app's NativeLogsScreen (Inline Search + Level dropdown + 3-dot Share/Export/Diagnostics menu). */
 @Composable
 internal fun LogsScreen(
     state: VetroffUiState,
     actions: VetroffActions,
+    onOpenDiagnostics: () -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -936,6 +1190,8 @@ internal fun LogsScreen(
     var search by rememberSaveable { mutableStateOf("") }
     var levelFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var sourceFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var levelMenuOpen by remember { mutableStateOf(false) }
+    var moreMenuOpen by remember { mutableStateOf(false) }
 
     val matching = remember(state.logs, search, levelFilter, sourceFilter) {
         state.logs.filter { entry ->
@@ -944,6 +1200,8 @@ internal fun LogsScreen(
                 entry.text().contains(search.trim(), ignoreCase = true)
         }.reversed()
     }
+    val selectedLevelTitle = levelFilter?.let { n -> TunnelLog.Level.entries.firstOrNull { it.name == n }?.title }
+        ?: (if (ru) "Все" else "All")
 
     Column(Modifier.fillMaxSize()) {
         NativePageHeader(
@@ -956,58 +1214,119 @@ internal fun LogsScreen(
                 IconButton(onClick = actions::clearLogs) {
                     Icon(painterResource(R.drawable.native_log_clear), contentDescription = "Clear")
                 }
-                IconButton(onClick = {
-                    val txt = matching.reversed().joinToString("\n") { it.text() }
-                    if (txt.isNotEmpty()) actions.exportLogs(txt)
-                }) {
-                    Icon(painterResource(R.drawable.native_file), contentDescription = "Export")
+                Box {
+                    IconButton(onClick = { moreMenuOpen = true }) {
+                        Icon(painterResource(R.drawable.settings_more), contentDescription = "More")
+                    }
+                    DropdownMenu(expanded = moreMenuOpen, onDismissRequest = { moreMenuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (ru) "Поделиться журналом" else "Share logs") },
+                            enabled = matching.isNotEmpty(),
+                            onClick = {
+                                moreMenuOpen = false
+                                actions.shareLogs(matching.reversed().joinToString("\n") { it.text() })
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (ru) "Сохранить в файл" else "Export to file") },
+                            enabled = matching.isNotEmpty(),
+                            onClick = {
+                                moreMenuOpen = false
+                                actions.exportLogs(matching.reversed().joinToString("\n") { it.text() })
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (ru) "Копировать видимое" else "Copy visible") },
+                            enabled = matching.isNotEmpty(),
+                            onClick = {
+                                moreMenuOpen = false
+                                actions.copySensitive("VetrOFF Logs", matching.reversed().joinToString("\n") { it.text() })
+                            },
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text(if (ru) "Открыть диагностику" else "Open diagnostics") },
+                            onClick = {
+                                moreMenuOpen = false
+                                onOpenDiagnostics()
+                            },
+                        )
+                    }
                 }
             },
         )
         Column(Modifier.weight(1f).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = search,
-                onValueChange = { search = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text(if (ru) "Поиск в журнале…" else "Search logs…") },
-                leadingIcon = { Icon(painterResource(R.drawable.native_search), null, Modifier.size(20.dp)) },
-                singleLine = true,
-                shape = MaterialTheme.shapes.medium,
-            )
+            // Inline Search + Level Dropdown row (matching hiddify-app NativeLogsScreen)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text(if (ru) "Поиск в журнале…" else "Search logs…") },
+                    leadingIcon = { Icon(painterResource(R.drawable.native_search), null, Modifier.size(20.dp)) },
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
+                )
+                Box {
+                    NativeOutlinedButton(onClick = { levelMenuOpen = true }) {
+                        Text(selectedLevelTitle)
+                        Icon(painterResource(R.drawable.native_drop_down), null, Modifier.size(18.dp))
+                    }
+                    DropdownMenu(expanded = levelMenuOpen, onDismissRequest = { levelMenuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (ru) "Все уровни" else "All levels") },
+                            trailingIcon = { if (levelFilter == null) Icon(painterResource(R.drawable.native_check), null, Modifier.size(18.dp)) },
+                            onClick = { levelFilter = null; levelMenuOpen = false },
+                        )
+                        for (lvl in TunnelLog.Level.entries) {
+                            DropdownMenuItem(
+                                text = { Text(lvl.title) },
+                                trailingIcon = { if (levelFilter == lvl.name) Icon(painterResource(R.drawable.native_check), null, Modifier.size(18.dp)) },
+                                onClick = { levelFilter = lvl.name; levelMenuOpen = false },
+                            )
+                        }
+                    }
+                }
+            }
+
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilterChip(selected = sourceFilter == null, onClick = { sourceFilter = null }, label = { Text(if (ru) "Все" else "All") })
                 for (src in TunnelLog.Source.entries) {
                     FilterChip(selected = sourceFilter == src.name, onClick = { sourceFilter = src.name }, label = { Text(src.title) })
                 }
             }
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilterChip(selected = levelFilter == null, onClick = { levelFilter = null }, label = { Text(if (ru) "Все уровни" else "All levels") })
-                for (lvl in TunnelLog.Level.entries) {
-                    FilterChip(selected = levelFilter == lvl.name, onClick = { levelFilter = lvl.name }, label = { Text(lvl.title) })
+
+            if (matching.isEmpty()) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text(
+                        if (ru) "Записей пока нет" else "No log entries yet",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-            }
-            LazyColumn(
-                Modifier.weight(1f).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                items(matching) { entry ->
-                    val tone = when (entry.level) {
-                        TunnelLog.Level.ERROR -> MaterialTheme.colorScheme.error
-                        TunnelLog.Level.WARN -> Color(0xFFF2B84B)
-                        TunnelLog.Level.DEBUG -> MaterialTheme.colorScheme.onSurfaceVariant
-                        TunnelLog.Level.INFO -> MaterialTheme.colorScheme.primary
-                    }
-                    Surface(
-                        shape = MaterialTheme.shapes.small,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                    ) {
-                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("${entry.time} · [${entry.source.title}] · ${entry.level.title}", style = MaterialTheme.typography.labelSmall, color = tone, fontWeight = FontWeight.Bold)
+            } else {
+                LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = 20.dp),
+                ) {
+                    items(matching) { entry ->
+                        val tone = when (entry.level) {
+                            TunnelLog.Level.ERROR -> MaterialTheme.colorScheme.error
+                            TunnelLog.Level.WARN -> Color(0xFFF2B84B)
+                            TunnelLog.Level.DEBUG -> MaterialTheme.colorScheme.onSurfaceVariant
+                            TunnelLog.Level.INFO -> MaterialTheme.colorScheme.primary
+                        }
+                        Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                "${entry.time} · [${entry.source.title}] · ${entry.level.title}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tone,
+                                fontWeight = FontWeight.Bold,
+                            )
                             SelectionContainer {
                                 Text(entry.message, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
                             }
                         }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                     }
                 }
             }
@@ -1015,6 +1334,7 @@ internal fun LogsScreen(
     }
 }
 
+/** Exact Material 3 port of hiddify-app's NativeAboutScreen (Copy App Info menu + clean ListItem links with native_about_open). */
 @Composable
 internal fun AboutScreen(
     state: VetroffUiState,
@@ -1023,12 +1343,29 @@ internal fun AboutScreen(
 ) {
     val context = LocalContext.current
     val ru = AppLocale.isRussian(context)
+    var menuOpen by remember { mutableStateOf(false) }
     var coresDialog by remember { mutableStateOf(false) }
     var licensesDialog by remember { mutableStateOf(false) }
     var viewingLicense by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     Column(Modifier.fillMaxSize()) {
-        NativePageHeader(if (ru) "О приложении" else "About", onBack)
+        NativePageHeader(
+            title = if (ru) "О приложении" else "About",
+            onBack = onBack,
+            actions = {
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(painterResource(R.drawable.settings_more), contentDescription = "Menu")
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (ru) "Копировать информацию о приложении" else "Copy app info") },
+                            onClick = { menuOpen = false; actions.copyAppInfo() },
+                        )
+                    }
+                }
+            },
+        )
         Column(
             Modifier
                 .weight(1f)
@@ -1067,7 +1404,7 @@ internal fun AboutScreen(
                         }
                     }
                     val updateText = when (val res = state.updateResult) {
-                        null -> if (state.checkingUpdate) (if (ru) "Проверка…" else "Checking…") else "GitHub Releases"
+                        null -> if (state.checkingUpdate) (if (ru) "Проверка…" else "Checking…") else (if (ru) "Проверить обновления" else "Check for updates")
                         is AppUpdates.Result.Available -> (if (ru) "Доступна версия " else "Available: ") + res.release.version
                         AppUpdates.Result.UpToDate -> if (ru) "Установлена последняя версия" else "Up to date"
                         AppUpdates.Result.NoReleases -> if (ru) "Опубликованных релизов нет" else "No releases found"
@@ -1102,11 +1439,22 @@ internal fun AboutScreen(
                         onClick = { licensesDialog = true },
                     )
                     HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    NativeSettingsLink(
-                        title = if (ru) "Исходный код" else "Source code",
-                        icon = R.drawable.privacy_open,
+                    AboutExternalLinkRow(
+                        title = if (ru) "Исходный код на GitHub" else "Source code on GitHub",
                         summary = "github.com/SawaMEN/VetrOFF-Client",
                         onClick = { actions.openUrl("https://github.com/SawaMEN/VetrOFF-Client") },
+                    )
+                    HorizontalDivider(Modifier.padding(start = 18.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    AboutExternalLinkRow(
+                        title = if (ru) "Релизы и сборки" else "Releases",
+                        summary = "github.com/SawaMEN/VetrOFF-Client/releases",
+                        onClick = { actions.openUrl("https://github.com/SawaMEN/VetrOFF-Client/releases") },
+                    )
+                    HorizontalDivider(Modifier.padding(start = 18.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    AboutExternalLinkRow(
+                        title = if (ru) "Сообщить о проблеме" else "Report an issue",
+                        summary = "github.com/SawaMEN/VetrOFF-Client/issues",
+                        onClick = { actions.openUrl("https://github.com/SawaMEN/VetrOFF-Client/issues") },
                     )
                 }
             }
@@ -1151,6 +1499,34 @@ internal fun AboutScreen(
                 }
             },
             confirmButton = { NativeTextButton(onClick = { viewingLicense = null }) { Text("OK") } },
+        )
+    }
+}
+
+@Composable
+private fun AboutExternalLinkRow(
+    title: String,
+    summary: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 62.dp)
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(
+            painterResource(R.drawable.native_about_open),
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

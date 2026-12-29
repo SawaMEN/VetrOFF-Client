@@ -64,7 +64,7 @@ import app.vetroff.client.core.TrafficFilterPresets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Exact Material 3 port of hiddify-app's NativePrivacyOverviewScreen (Hero card + Collapsible Accordion cards). */
+/** Exact Material 3 port of hiddify-app's NativePrivacyOverviewScreen (Hero card + One-tap Configure/Restore + What is configured + Accordion cards). */
 @Composable
 internal fun PrivacyOverviewScreen(
     state: VetroffUiState,
@@ -83,7 +83,8 @@ internal fun PrivacyOverviewScreen(
         expanded = if (key in expanded) expanded - key else expanded + key
     }
 
-    val protectedActive = state.lockdown || state.trafficFilters.anyActive || state.appRouting.mode != AppRoutingMode.ALL
+    val protectedActive = state.privacyConfigured || state.lockdown || state.trafficFilters.anyActive ||
+        state.appRouting.mode != AppRoutingMode.ALL || state.tunnelSettings.autoRecover
 
     Column(Modifier.fillMaxSize()) {
         NativePageHeader(if (ru) "Приватность" else "Privacy")
@@ -95,7 +96,7 @@ internal fun PrivacyOverviewScreen(
                 .padding(top = 8.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Hero Status Card (matches hiddify-app NativePrivacyOverviewScreen)
+            // Hero Status Card + One-Tap Configure & Restore (exact hiddify-app layout)
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.large,
@@ -122,7 +123,8 @@ internal fun PrivacyOverviewScreen(
                         Column(Modifier.weight(1f)) {
                             Text(
                                 when {
-                                    state.lockdown -> if (ru) "Защита от утечек активна" else "Leak protection active"
+                                    state.lockdown -> if (ru) "Системная защита от утечек активна" else "System leak protection active"
+                                    state.privacyConfigured -> if (ru) "Защита приватности настроена" else "Privacy preset configured"
                                     state.alwaysOn -> if (ru) "Постоянный VPN включён" else "Always-on VPN enabled"
                                     else -> if (ru) "Защита и маршрутизация" else "Protection & routing"
                                 },
@@ -130,21 +132,87 @@ internal fun PrivacyOverviewScreen(
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                if (ru) "Настройте обход приложений, региональные пресеты, IP-исключения, DNS-фильтры и системную блокировку без VPN."
-                                else "Configure per-app routing, regional presets, IP exclusions, DNS filters, and Android lockdown.",
+                                if (ru) "В один клик включите обход локальных приложений, блокировку рекламы/трекеров и автовосстановление VPN."
+                                else "One-tap preset enables local app bypass, ad/tracker/malware DNS filters, and VPN auto-recovery.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = scheme.onSurfaceVariant,
                             )
                         }
                     }
-                    NativeOutlinedButton(
-                        onClick = actions::openAndroidVpnSettings,
+
+                    NativeButton(
+                        onClick = actions::configurePrivacyPreset,
+                        enabled = state.editable,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(painterResource(R.drawable.privacy_security), null, Modifier.size(18.dp))
+                        Icon(painterResource(R.drawable.privacy_auto), null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text(if (ru) "Блокировка трафика без VPN (Android)" else "Android VPN lockdown settings")
+                        Text(
+                            if (state.privacyConfigured) (if (ru) "Обновить защиту" else "Re-apply privacy preset")
+                            else (if (ru) "Настроить защиту" else "Configure privacy"),
+                        )
                     }
+
+                    if (state.privacyCanRestore) {
+                        NativeOutlinedButton(
+                            onClick = actions::restorePrivacyPreset,
+                            enabled = state.editable,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(painterResource(R.drawable.privacy_restore), null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (ru) "Восстановить предыдущие" else "Restore previous settings")
+                        }
+                    }
+                }
+            }
+
+            // "What is configured" summary card (matches hiddify-app NativePrivacyOverviewScreen)
+            NativeSurface(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        if (ru) "Что настроено" else "What is configured",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = scheme.primary,
+                    )
+                    PrivacySummaryItem(
+                        icon = R.drawable.privacy_apps,
+                        title = if (ru) "Маршрутизация приложений" else "App routing",
+                        detail = if (state.appRouting.mode == AppRoutingMode.ALL) state.appRouting.mode.title
+                        else "${state.appRouting.mode.title} (${state.appRouting.selection.size})",
+                        active = state.appRouting.mode != AppRoutingMode.ALL,
+                        onClick = onOpenPerApp,
+                    )
+                    PrivacySummaryItem(
+                        icon = R.drawable.privacy_dns,
+                        title = if (ru) "DNS-фильтры трафика" else "Traffic DNS filters",
+                        detail = if (state.trafficFilters.anyActive) (if (ru) "Активно правил: ${state.trafficFilters.ruleCount()}" else "${state.trafficFilters.ruleCount()} active rules")
+                        else (if (ru) "Выключены" else "Off"),
+                        active = state.trafficFilters.anyActive,
+                        onClick = { if ("filters" !in expanded) toggle("filters") },
+                    )
+                    PrivacySummaryItem(
+                        icon = R.drawable.native_refresh,
+                        title = if (ru) "Автовосстановление и IPv6" else "Recovery & IPv6",
+                        detail = buildString {
+                            append(if (state.tunnelSettings.autoRecover) (if (ru) "Автовосстановление ВКЛ" else "Auto-recover ON") else (if (ru) "Автовосстановление ВЫКЛ" else "Auto-recover OFF"))
+                            append(" · ")
+                            append(if (state.tunnelSettings.ipv6) "IPv4/IPv6" else "IPv4-only")
+                        },
+                        active = state.tunnelSettings.autoRecover,
+                        onClick = { if ("protection" !in expanded) toggle("protection") },
+                    )
+                    PrivacySummaryItem(
+                        icon = R.drawable.privacy_security,
+                        title = if (ru) "Блокировка без VPN (Android)" else "Android VPN lockdown",
+                        detail = when {
+                            state.lockdown -> if (ru) "Включена в системе" else "Enabled in Android"
+                            state.alwaysOn -> if (ru) "Постоянный VPN (без блокировки)" else "Always-on (lockdown off)"
+                            else -> if (ru) "Настраивается в системе Android" else "Configure in Android VPN settings"
+                        },
+                        active = state.lockdown || state.alwaysOn,
+                        onClick = actions::openAndroidVpnSettings,
+                    )
                 }
             }
 
@@ -189,7 +257,49 @@ internal fun PrivacyOverviewScreen(
                 )
             }
 
-            // Category 2: Traffic & DNS Filters
+            // Category 2: Connection & VPN Protection
+            val tunnel = state.tunnelSettings
+            AccordionCard(
+                title = if (ru) "Защита подключения и VPN" else "Connection & VPN protection",
+                summary = if (state.lockdown) (if (ru) "Системная блокировка активна" else "System lockdown active")
+                else if (tunnel.autoRecover) (if (ru) "Автовосстановление включено" else "Auto-recovery enabled")
+                else (if (ru) "Стандартный режим" else "Standard mode"),
+                icon = R.drawable.privacy_security,
+                expanded = "protection" in expanded,
+                onToggle = { toggle("protection") },
+            ) {
+                NativeSwitchRow(
+                    title = if (ru) "Автовосстановление VPN" else "VPN auto-recovery",
+                    summary = if (ru) "Перезапуск туннеля после смены сети или обрыва ядра" else "Restart tunnel on network change or core exit",
+                    icon = null,
+                    checked = tunnel.autoRecover,
+                    enabled = state.editable,
+                ) { actions.saveTunnelSettings(tunnel.copy(autoRecover = it)) }
+                NativeSwitchRow(
+                    title = if (ru) "IPv6 через VPN" else "IPv6 through VPN",
+                    summary = if (ru) "Выключите, чтобы заблокировать утечки IPv6 для VPN-приложений" else "Disable to block IPv6 traffic for VPN apps",
+                    icon = null,
+                    checked = tunnel.ipv6,
+                    enabled = state.editable,
+                ) { actions.saveTunnelSettings(tunnel.copy(ipv6 = it)) }
+                NativeSwitchRow(
+                    title = if (ru) "VetroffProxy: только TCP" else "VetroffProxy: TCP-only",
+                    summary = if (ru) "Использовать только TCP при блокировке UDP провайдером" else "Force TCP when ISP blocks UDP",
+                    icon = null,
+                    checked = tunnel.vetroffTcpOnly,
+                    enabled = state.editable,
+                ) { actions.saveTunnelSettings(tunnel.copy(vetroffTcpOnly = it)) }
+                HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.4f))
+                NativeSettingsLink(
+                    title = if (ru) "Системный Kill Switch (Android)" else "Android VPN lockdown",
+                    icon = R.drawable.privacy_security_filled,
+                    summary = if (state.lockdown) (if (ru) "Блокировка трафика без VPN включена" else "Block connections without VPN enabled")
+                    else (if (ru) "Открыть системные настройки VPN Android" else "Open Android system VPN settings"),
+                    onClick = actions::openAndroidVpnSettings,
+                )
+            }
+
+            // Category 3: Traffic & DNS Filters
             val filters = state.trafficFilters
             AccordionCard(
                 title = if (ru) "Фильтры трафика и DNS" else "Traffic & DNS filters",
@@ -232,7 +342,7 @@ internal fun PrivacyOverviewScreen(
                 )
             }
 
-            // Category 3: IP Route Exclusions (Android 13+)
+            // Category 4: IP Route Exclusions (Android 13+)
             AccordionCard(
                 title = if (ru) "IP-исключения (CIDR)" else "IP route exclusions (CIDR)",
                 summary = if (Build.VERSION.SDK_INT < 33) (if (ru) "Требуется Android 13+" else "Requires Android 13+")
@@ -251,15 +361,19 @@ internal fun PrivacyOverviewScreen(
                 )
             }
 
-            if (!state.editable) {
-                Text(
+            // Honest scope disclaimer matching hiddify-app Privacy footer
+            Text(
+                if (!state.editable) {
                     if (ru) "Остановите VPN, чтобы изменить правила маршрутизации и фильтры."
-                    else "Disconnect VPN to change routing rules and filters.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
-            }
+                    else "Disconnect VPN to change routing rules and filters."
+                } else {
+                    if (ru) "Маршрутизация приложений работает на всех 5 ядрах через Android VpnService. Локальная фильтрация UDP DNS применяется для Sudoku, Hysteria2 и Mieru."
+                    else "Per-app routing applies natively across all 5 cores via Android VpnService. Local UDP DNS filtering applies to Sudoku, Hysteria2, and Mieru."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
         }
     }
 
@@ -350,6 +464,42 @@ private data class InstalledAppItem(
     val launcher: Boolean,
     val icon: Bitmap?,
 )
+
+@Composable
+private fun PrivacySummaryItem(
+    icon: Int,
+    title: String,
+    detail: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            painterResource(icon),
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+            tint = if (active) scheme.primary else scheme.onSurfaceVariant,
+        )
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        }
+        Icon(
+            painterResource(R.drawable.native_chevron),
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+            tint = scheme.onSurfaceVariant,
+        )
+    }
+}
 
 private fun Drawable.toSmallBitmap(sizePx: Int = 72): Bitmap? = runCatching {
     if (this is BitmapDrawable && bitmap != null) return bitmap
