@@ -42,6 +42,6 @@ mkdir "$stage/portable"
 git -C "$source_dir" archive HEAD | tar -xf - -C "$stage/portable"
 cp "$VETROFF_PROBE"/*.go "$stage/portable/android/sdk/"
 cp -R "$VETROFF_PROBE/clientprobe" "$stage/portable/internal/"
-(cd "$stage/portable" && go test -mod=readonly ./android/sdk ./internal/clientprobe -run '^(TestPanelH2Links|TestProbeRejectsMalformedLink|TestLatency|TestInspect)$' -v)
+(cd "$stage/portable" && go test -mod=readonly ./android/sdk ./internal/clientprobe -run '^(TestPanelH2Links|TestProbeRejectsMalformedLink|TestLatency|TestInspect|TestAudit)$' -v)
 bash "$stage/native-build.sh" "$stage/native" "$arch"
 (cd "$stage/native/package" && sha256sum -c SHA256SUMS)

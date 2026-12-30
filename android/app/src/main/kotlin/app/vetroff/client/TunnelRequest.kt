@@ -1,5 +1,6 @@
 package app.vetroff.client
 
+import app.vetroff.client.core.AuditOptions
 import android.content.Intent
 import app.vetroff.client.core.ChainConfig
 import app.vetroff.client.core.LanProxyConfig
@@ -17,6 +18,7 @@ internal data class TunnelRequest(
     val lanConfig: LanProxyConfig = LanProxyConfig(),
     val chainExit: Profile? = null,
     val dynamicNotification: Boolean = true,
+    val audit: AuditOptions = AuditOptions(),
 ) {
     val autoRecover get() = settings.autoRecover || settings.autoBalance
 
@@ -73,6 +75,7 @@ internal data class TunnelRequest(
                 ),
                 lanConfig = lan,
                 chainExit = chainExit,
+                audit = AuditOptions.decode(intent.getStringExtra(AuditOptions.KEY)),
                 dynamicNotification = intent.getBooleanExtra("dynamicNotification", true),
             )
         }.getOrNull()

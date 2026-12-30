@@ -470,6 +470,7 @@ internal fun DiagnosticsScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (state.status == ConnectionStatus.READY) ConnectionLink(state, ru, onOpenConnection)
+            NetworkAuditCard(state, actions, ru)
             DiagCard(if (ru) "Состояние VPN" else "VPN state", state.status.name)
             DiagCard(if (ru) "Сеть Android" else "Android network", state.networkStatusText)
             DiagCard(if (ru) "Профиль" else "Profile", profile?.let { "${it.name} · ${it.protocol.label}" } ?: "—")

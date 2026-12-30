@@ -1,5 +1,6 @@
 package app.vetroff.client
 
+import app.vetroff.client.core.AuditOptions
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
@@ -26,6 +27,8 @@ internal object TunnelClient {
         private set
     data class RouteLatency(val sampledAt: Long, val millis: Long)
     var routeLatencies = emptyMap<String, RouteLatency>()
+        private set
+    var access = AccessReport()
         private set
     var route: RouteSnapshot? = null
         private set
@@ -57,6 +60,9 @@ internal object TunnelClient {
         it.putLong("revision", revision)
     }
 
+    fun audit(context: Context, session: Session, key: String): String? =
+        call(context, "audit", session.token().apply { putString("key", key) })?.getString("result")
+
     fun inspect(context: Context, session: Session, kind: Inspection): String? =
         call(context, "inspect", session.token().apply { putString("kind", kind.name) })?.getString("result")
 
@@ -83,6 +89,7 @@ internal object TunnelClient {
         revision = nextRevision
         process = nextProcess
         status = ConnectionStatus.entries.firstOrNull { it.name == state.getString("status") } ?: ConnectionStatus.IDLE
+        access = AccessReport.read(state.getBundle("access"))
         activeProfileId = state.getString("profile")
         if (changed || previous != status) route = state.getBundle("route")?.let(::RouteSnapshot)
         rateHistory = state.getLongArray("rates")?.let { points ->
@@ -148,6 +155,7 @@ internal object TunnelClient {
             .putExtra("lanUser", lan.username)
             .putExtra("lanPassword", lan.password)
             .putExtra("dynamicNotification", dynamicNotification)
+            .putExtra(AuditOptions.KEY, displayPrefs.getString(AuditOptions.KEY, null))
             .apply {
                 if (resolvedExit != null) {
                     putExtra("chainExitId", resolvedExit.id)
@@ -214,6 +222,10 @@ class TunnelStateProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? = when (method) {
         "state" -> TunnelService.snapshot()
+        "audit" -> extras?.let { token ->
+            val key = token.getString("key")?.takeIf(AuditRequests::permitted) ?: return@let null
+            TunnelService.checkInternet(token, auditKey = key)
+        }
         "checkInternet" -> extras?.let { TunnelService.checkInternet(it) }
         "inspect" -> extras?.let { token ->
             val kind = Inspection.entries.firstOrNull { it.name == token.getString("kind") }

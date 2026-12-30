@@ -164,6 +164,12 @@ internal fun SettingsOverviewScreen(
             ) { onNavigate(PAGE_INBOUND) }
 
             SettingsCardItem(
+                title = if (ru) "Диагностика сети" else "Network checks",
+                summary = if (ru) "Белые списки, сервисы и утечки" else "Allowlist, services and leaks",
+                icon = R.drawable.home_health,
+            ) { onNavigate(PAGE_DIAGNOSTICS) }
+
+            SettingsCardItem(
                 title = if (ru) "Журнал подключения" else "Logs",
                 summary = "${state.logs.size} " + (if (ru) "записей" else "entries"),
                 icon = R.drawable.settings_description,

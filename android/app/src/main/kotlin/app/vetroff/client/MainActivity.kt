@@ -261,7 +261,7 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshNotificationState() {
         val enabled = VpnNotifications.enabled(this)
-        if (enabled && !uiState.notificationsEnabled) refreshRunningNotification()
+        if (enabled && TunnelClient.status == ConnectionStatus.READY) refreshRunningNotification()
         uiState = uiState.copy(notificationsEnabled = enabled)
     }
 
@@ -365,6 +365,9 @@ class MainActivity : ComponentActivity() {
             chain = tunnelStore.chain(),
             serverOrder = ServerOrder.entries.firstOrNull { it.name == display.getString("serverOrder", null) } ?: ServerOrder.DEFAULT,
             networkStatusText = ConnectionDiagnostics.network(this),
+            session = TunnelClient.readySession,
+            access = TunnelClient.access,
+            networkHandle = directNetwork()?.networkHandle,
             checkHistory = ConnectionCheckHistory.decode(diagnosticHistory.getString("entries", "[]").orEmpty()),
             logs = logs,
             logsPaused = frozenLog != null,
