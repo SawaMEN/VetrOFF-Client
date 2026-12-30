@@ -169,12 +169,16 @@ internal object AuditRequests {
         progress: (String, ServiceMeasurement) -> Unit,
     ) = coroutineScope {
         require((session == null) != (network == null))
+        // Keep room for IP/DNS or allowlist requests during a long scan.
+        val routeSlots = Semaphore(2)
         targets.map { site ->
             async {
                 val samples = mutableListOf<SiteReply>()
                 for (i in 1..ServiceMeasurement.COUNT) {
                     ensureActive()
-                    val reply = SiteReply.decode(request(context, "site:${site.host}", network, session))
+                    val reply = routeSlots.withPermit {
+                        SiteReply.decode(request(context, "site:${site.host}", network, session))
+                    }
                     ensureActive()
                     samples.add(reply)
                     // Don't retry a refusal or a timeout three times.

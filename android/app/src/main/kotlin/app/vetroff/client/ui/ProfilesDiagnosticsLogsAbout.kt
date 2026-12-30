@@ -89,7 +89,7 @@ internal fun ProfilesScreen(
             onBack = onBack,
             actions = {
                 if (state.profiles.subscriptions.isNotEmpty()) {
-                    IconButton(onClick = actions::refreshAllSubscriptions, enabled = !state.loadingSubscription) {
+                    IconButton(onClick = actions::refreshAllSubscriptions, enabled = state.canRefreshSubscriptions) {
                         Icon(painterResource(R.drawable.native_refresh), contentDescription = "Refresh all")
                     }
                 }
@@ -137,7 +137,6 @@ internal fun ProfilesScreen(
                             title = sub.name,
                             icon = R.drawable.native_arrow_down,
                             summary = "${subscriptionSummary(context, sub)} · ${group.serverCount}",
-                            enabled = !state.loadingSubscription,
                             onClick = { activeSubMenu = sub },
                         )
                     }
@@ -183,8 +182,10 @@ internal fun ProfilesScreen(
             title = { Text(sub.name) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NativeButton(onClick = { activeSubMenu = null; actions.refreshSubscription(sub) }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (ru) "Обновить сейчас" else "Refresh now")
+                    NativeButton(onClick = { activeSubMenu = null; actions.refreshSubscription(sub) }, modifier = Modifier.fillMaxWidth(),
+                        enabled = sub.id !in state.refreshingSubscriptions) {
+                        Text(if (sub.id in state.refreshingSubscriptions) (if (ru) "Обновление…" else "Refreshing…")
+                            else if (ru) "Обновить сейчас" else "Refresh now")
                     }
                     NativeOutlinedButton(onClick = { activeSubMenu = null; actions.toggleSubscriptionAutoRefresh(sub) }, modifier = Modifier.fillMaxWidth()) {
                         Text(if (sub.autoRefresh) (if (ru) "Отключить автообновление" else "Disable auto-refresh") else (if (ru) "Включить автообновление" else "Enable auto-refresh"))
@@ -261,9 +262,9 @@ internal fun ProfileDetailsScreen(
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         NativeButton(
-                            onClick = { if (state.probing) actions.cancelProbes() else actions.testServer(profile) },
+                            onClick = { if (profile in state.individualProbes) actions.cancelProbe(profile) else actions.testServer(profile) },
                             modifier = Modifier.weight(1f),
-                        ) { Text(if (state.probing) (if (ru) "Остановить" else "Stop") else (if (ru) "Проверить" else "Test")) }
+                        ) { Text(if (profile in state.individualProbes) (if (ru) "Остановить" else "Stop") else (if (ru) "Проверить" else "Test")) }
                         if (!selected && !profile.removedFromSubscription) {
                             NativeOutlinedButton(onClick = { actions.selectProfile(profile) }, modifier = Modifier.weight(1f)) {
                                 Text(if (ru) "Выбрать" else "Select")
@@ -484,9 +485,9 @@ internal fun DiagnosticsScreen(
                         } else if (ru) "Тест выбранного сервера" else "Selected server probe", style = MaterialTheme.typography.titleSmall)
                         Text(ConnectionDiagnostics.probe(state.probeResults[profile], ru), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         NativeOutlinedButton(
-                            onClick = { if (state.probing) actions.cancelProbes() else actions.testServer(profile) },
+                            onClick = { if (profile in state.individualProbes) actions.cancelProbe(profile) else actions.testServer(profile) },
                             modifier = Modifier.fillMaxWidth(),
-                        ) { Text(if (state.probing) (if (ru) "Остановить" else "Cancel") else (if (ru) "Проверить сервер" else "Probe server")) }
+                        ) { Text(if (profile in state.individualProbes) (if (ru) "Остановить" else "Cancel") else (if (ru) "Проверить сервер" else "Probe server")) }
                     }
                 }
             }

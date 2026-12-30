@@ -284,33 +284,29 @@ internal fun AccordionCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val duration = if (LocalVetroffMotionEnabled.current) 220 else 0
+    val duration = if (LocalVetroffMotionEnabled.current) 200 else 0
     val angle by animateFloatAsState(
         if (expanded) 270f else 90f,
         animationSpec = tween(duration),
         label = "accordionChevron",
     )
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = scheme.surfaceContainerLow),
-        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
-    ) {
+    Card(Modifier.fillMaxWidth()) {
         Column(Modifier.animateContentSize(animationSpec = tween(duration))) {
             Row(
                 Modifier
                     .fillMaxWidth()
                     .clickable(role = Role.Button, onClick = onToggle)
-                    .heightIn(min = 74.dp)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .heightIn(min = 72.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                NativeIconBadge(icon, true)
+                Icon(painterResource(icon), null, Modifier.size(24.dp),
+                    tint = if (expanded) scheme.primary else scheme.onSurfaceVariant)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         title,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.bodyLarge,
                         color = if (expanded) scheme.primary else scheme.onSurface,
                     )
                     Text(
@@ -323,7 +319,7 @@ internal fun AccordionCard(
                     painterResource(R.drawable.native_chevron),
                     null,
                     Modifier
-                        .size(22.dp)
+                        .size(24.dp)
                         .rotate(angle),
                     tint = if (expanded) scheme.primary else scheme.onSurfaceVariant,
                 )

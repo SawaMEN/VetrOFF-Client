@@ -1,6 +1,7 @@
 package app.vetroff.client.ui
 
 import android.content.Context
+import app.vetroff.client.PrivacySetup
 import app.vetroff.client.RouteSnapshot
 import app.vetroff.client.core.ConnectionChecks
 import app.vetroff.client.core.Inspection
@@ -99,7 +100,7 @@ internal data class VetroffUiState(
     val vetroffStatusJson: String? = null,
     val lanActive: Boolean = false,
     val chainSummary: String? = null,
-    val loadingSubscription: Boolean = false,
+    val refreshingSubscriptions: Set<String> = emptySet(),
     val readingDocument: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val accent: AccentChoice = AccentChoice.TEAL,
@@ -112,6 +113,8 @@ internal data class VetroffUiState(
     val releaseChannel: ReleaseChannel = ReleaseChannel.STABLE,
     val tunnelSettings: TunnelSettings = TunnelSettings.DEFAULT,
     val appRouting: AppRouting = AppRouting(app.vetroff.client.AppRoutingMode.ALL, emptySet(), emptySet()),
+    val privacyBackup: PrivacySetup? = null,
+    val privacyPending: Boolean = false,
     val excludedRoutes: List<IpRange> = emptyList(),
     val trafficFilters: TrafficFilterState = TrafficFilterState(),
     val lanConfig: LanProxyConfig = LanProxyConfig(),
@@ -119,7 +122,9 @@ internal data class VetroffUiState(
     val chain: ChainSelection = ChainSelection(),
     val serverOrder: ServerOrder = ServerOrder.DEFAULT,
     val probeResults: Map<Profile, ServerProbeResult> = emptyMap(),
-    val probing: Boolean = false,
+    val individualProbes: Set<Profile> = emptySet(),
+    val testingBatch: Boolean = false,
+    val choosingFastest: Boolean = false,
     val probeCompleted: Int = 0,
     val probeTotal: Int = 0,
     val route: RouteSnapshot? = null,
@@ -141,7 +146,9 @@ internal data class VetroffUiState(
     val pendingReconnect: ConnectionChoice? = null,
 ) {
     val busy: Boolean get() = launching || status.isBusy || pendingServerSwitch != null
-    val editable: Boolean get() = !busy && !status.isActive && !loadingSubscription && !readingDocument
+    val canConfigure: Boolean get() = !busy && !status.isActive
+    val editable: Boolean get() = canConfigure && !readingDocument
+    val canRefreshSubscriptions get() = profiles.subscriptions.any { it.id !in refreshingSubscriptions }
     val activeOrSelectedProfile: Profile?
         get() = profiles.entries.firstOrNull { it.id == activeProfileId } ?: profiles.selected
     val automatic: Boolean get() = route?.auto ?: tunnelSettings.autoBalance
@@ -182,6 +189,7 @@ internal interface VetroffActions {
     fun testServers(profiles: List<Profile>)
     fun setVisibleServers(profiles: List<Profile>)
     fun cancelProbes()
+    fun cancelProbe(profile: Profile)
     fun chooseFastestServer(candidates: List<Profile>)
     fun setServerOrder(order: ServerOrder)
     fun setThemeMode(mode: ThemeMode)
@@ -200,6 +208,7 @@ internal interface VetroffActions {
     fun saveLanConfig(config: LanProxyConfig)
     fun refreshLanIp()
     fun saveChain(selection: ChainSelection)
+    fun updatePrivacy(restore: Boolean)
     fun openAndroidVpnSettings()
     fun exportProfilesBackup()
     fun restoreProfilesBackup()

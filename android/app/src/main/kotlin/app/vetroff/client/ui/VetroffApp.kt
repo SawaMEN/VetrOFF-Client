@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -68,6 +69,9 @@ internal fun VetroffApp(
     var page by rememberSaveable { mutableStateOf(initialPage) }
     var trail by rememberSaveable { mutableStateOf("") }
     var navDirection by rememberSaveable { mutableIntStateOf(0) }
+    val privacyScroll = rememberScrollState()
+    var editMode by rememberSaveable { mutableStateOf(state.appRouting.mode) }
+    var privacyExpanded by rememberSaveable { mutableStateOf("") }
     var detailsProfileId by rememberSaveable { mutableStateOf<String?>(null) }
 
     var addProfileOpen by rememberSaveable { mutableStateOf(false) }
@@ -137,8 +141,15 @@ internal fun VetroffApp(
                         PAGE_PRIVACY -> PrivacyOverviewScreen(
                             state = state,
                             actions = actions,
-                            onOpenPerApp = { navigate(PAGE_PER_APP) },
-                            onOpenRegionalApps = { navigate(PAGE_REGIONAL_APPS) },
+                            scrollState = privacyScroll,
+                            editApps = { mode -> editMode = mode; navigate(PAGE_PER_APP) },
+                            expanded = privacyExpanded.split('|').filter(String::isNotBlank).toSet(),
+                            onToggle = { name ->
+                                val next = privacyExpanded.split('|').filter(String::isNotBlank).toMutableSet()
+                                if (!next.add(name)) next.remove(name)
+                                privacyExpanded = next.joinToString("|")
+                            },
+                            navigate = ::navigate,
                         )
                         PAGE_SETTINGS -> SettingsOverviewScreen(
                             state = state,
@@ -158,8 +169,8 @@ internal fun VetroffApp(
                             actions = actions,
                             onBack = ::goBack,
                         )
-                        PAGE_PER_APP -> PerAppScreen(state, actions, ::goBack)
-                        PAGE_REGIONAL_APPS -> RegionalAppsScreen(state, actions, { navigate(PAGE_PER_APP) }, ::goBack)
+                        PAGE_PER_APP -> PerAppScreen(state, actions, ::goBack, editMode)
+                        PAGE_REGIONAL_APPS -> RegionalAppsScreen(state, actions, { editMode = state.appRouting.mode; navigate(PAGE_PER_APP) }, ::goBack)
                         PAGE_GENERAL -> GeneralSettingsScreen(state, actions, ::goBack)
                         PAGE_TUNNEL -> TunnelSettingsScreen(state, actions, ::goBack)
                         PAGE_DNS -> DnsSettingsScreen(state, actions, ::goBack)
@@ -200,7 +211,7 @@ internal fun VetroffApp(
                     ) {
                         val tabs = listOf(
                             Triple(PAGE_HOME, R.drawable.native_power, if (ru) "Главная" else "Home"),
-                            Triple(PAGE_PRIVACY, R.drawable.native_shield, if (ru) "Приватность" else "Privacy"),
+                            Triple(PAGE_PRIVACY, R.drawable.native_shield, if (ru) "Скрытие VPN" else "VPN privacy"),
                             Triple(PAGE_SETTINGS, R.drawable.native_settings, if (ru) "Настройки" else "Settings"),
                         )
                         for ((dest, icon, title) in tabs) {
@@ -215,7 +226,7 @@ internal fun VetroffApp(
                                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 ),
                                 icon = { Icon(painterResource(icon), contentDescription = title, Modifier.size(25.dp)) },
-                                label = { Text(title, maxLines = 1, textAlign = TextAlign.Center) },
+                                label = { Text(title, maxLines = 2, textAlign = TextAlign.Center) },
                             )
                         }
                     }

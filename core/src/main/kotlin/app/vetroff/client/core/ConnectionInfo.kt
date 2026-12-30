@@ -24,16 +24,21 @@ data class ExitInfo(val ip: String, val country: String?, val city: String?, val
 enum class Inspection { EXIT, DOWNLOAD, UPLOAD }
 
 data class ConnectionChecks(
-    val running: Inspection? = null,
-    val failed: Inspection? = null,
+    val running: List<Inspection> = emptyList(),
+    val failed: Set<Inspection> = emptySet(),
     val exit: ExitInfo? = null,
     val download: Long? = null,
     val upload: Long? = null,
 ) {
-    fun start(kind: Inspection) = copy(running = kind, failed = null)
+    fun start(kind: Inspection) = if (kind in running) this else
+        copy(running = running + kind, failed = failed - kind)
+
+    // The two transfers share one worker to avoid measuring competing transfers.
+    fun queued(kind: Inspection) = kind != Inspection.EXIT && kind in running &&
+        running.firstOrNull { it != Inspection.EXIT } != kind
 
     fun finish(kind: Inspection, raw: String?): ConnectionChecks {
-        if (kind != running) return this
+        if (kind !in running) return this
         val rate = raw?.toLongOrNull()?.takeIf { it > 0 }
         val value = when (kind) {
             Inspection.EXIT -> copy(exit = ExitInfo.parse(raw))
@@ -41,7 +46,7 @@ data class ConnectionChecks(
             Inspection.UPLOAD -> copy(upload = rate)
         }
         val success = if (kind == Inspection.EXIT) value.exit != null else rate != null
-        return value.copy(running = null, failed = kind.takeUnless { success })
+        return value.copy(running = running - kind, failed = if (success) failed - kind else failed + kind)
     }
 }
 
