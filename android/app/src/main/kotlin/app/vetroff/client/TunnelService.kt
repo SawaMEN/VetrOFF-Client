@@ -1,5 +1,8 @@
 package app.vetroff.client
 
+import app.vetroff.client.core.AuditOptions
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -42,6 +45,17 @@ class TunnelService : VpnService() {
         removeOnCancelPolicy = true
     }
     private val balancer = RouteBalancer(this)
+    private val auditScope = MainScope()
+    private val accessMonitor = AccessMonitor(this, auditScope, ::accessChanged)
+    private var showingRestriction = false
+
+    private fun accessChanged(report: AccessReport) {
+        accessReport = report
+        if (status == ConnectionStatus.READY && !closing && showingRestriction != accessMonitor.alert) {
+            showConnectedNotification()
+        }
+    }
+
     private var tun: ParcelFileDescriptor? = null
     private var session: Session? = null
     private var socks: SocksTunnel? = null
@@ -124,6 +138,19 @@ class TunnelService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (closing) return START_NOT_STICKY
         refreshSystemPolicy()
+        if (intent?.action == NETWORK_AUDIT) {
+            if (!ownsTunnel) stopSelf(startId)
+            else {
+                val options = AuditOptions.decode(intent.getStringExtra(AuditOptions.KEY))
+                recoveryRequest = recoveryRequest?.copy(audit = options)
+                if (status == ConnectionStatus.READY) {
+                    accessMonitor.configure(options)
+                    if (intent.getBooleanExtra("run", false)) accessMonitor.start()
+                    if (intent.getBooleanExtra("cancel", false)) accessMonitor.cancelCheck()
+                }
+            }
+            return START_NOT_STICKY
+        }
         if (intent?.action == REFRESH_NOTIFICATION) {
             if (!ownsTunnel) stopSelf(startId)
             else {
@@ -150,6 +177,7 @@ class TunnelService : VpnService() {
             return START_NOT_STICKY
         }
         ownsTunnel = true
+        VpnNotifications.clearAlert(this)
         val request = if (systemStart) null else intent?.let(TunnelRequest::parse)
         recoveryEnabled = request?.autoRecover == true
         recoveryRequest = request
@@ -329,6 +357,7 @@ class TunnelService : VpnService() {
                     activeSession = session
                     monitor = worker.scheduleWithFixedDelay(::checkSession, 1, 1, TimeUnit.SECONDS)
                     publish(ConnectionStatus.READY)
+                    accessMonitor.configure(recoveryRequest?.audit ?: request.audit, force = true)
                     scheduleBalance(0, recentLatencies.keys)
                     showConnectedNotification()
                 }
@@ -368,7 +397,10 @@ class TunnelService : VpnService() {
         if (now - lastPolicyCheck >= 5000L) {
             lastPolicyCheck = now
             main.post {
-                if (!closing) refreshSystemPolicy()
+                if (!closing) {
+                    refreshSystemPolicy()
+                    if (status == ConnectionStatus.READY) accessMonitor.networkChanged()
+                }
             }
         }
         val running = try {
@@ -445,6 +477,7 @@ class TunnelService : VpnService() {
 
     private fun networkChanged() {
         if (closing) return
+        if (status == ConnectionStatus.READY) accessMonitor.networkChanged()
         // Invalidate pending diagnostics even if the same core survives the handover.
         if (status == ConnectionStatus.READY) revision++
         if (status == ConnectionStatus.READY && recoveryRequest?.settings?.autoBalance == true) {
@@ -613,6 +646,7 @@ class TunnelService : VpnService() {
 
     override fun onDestroy() {
         destroyed = true
+        auditScope.cancel()
         if (observingNetworks) runCatching { connectivity.unregisterNetworkCallback(networks) }
         systemAlwaysOn = false
         systemLockdown = false
@@ -624,6 +658,8 @@ class TunnelService : VpnService() {
 
     private fun publish(value: ConnectionStatus) {
         if (value != ConnectionStatus.READY) {
+            showingRestriction = false
+            accessMonitor.clear()
             activeSocks = null
             activeSession = null
             recentLatencies = emptyMap()
@@ -655,7 +691,9 @@ class TunnelService : VpnService() {
         val request = recoveryRequest ?: return
         val profile = request.profile
         val title = chainSummary ?: listOf(profile.name, profile.protocol.label).filter(String::isNotBlank).distinct().joinToString(" · ")
-        updateNotification(when {
+        showingRestriction = accessMonitor.alert
+        val prefix = if (showingRestriction) "Ограничения БС · " else ""
+        updateNotification(prefix + when {
             !request.dynamicNotification -> "VPN подключён"
             request.settings.autoBalance -> "Авто · $title"
             else -> title
@@ -690,6 +728,8 @@ class TunnelService : VpnService() {
     companion object {
         const val STATE_CHANGED = "app.vetroff.client.STATE_CHANGED"
         const val STOP = "app.vetroff.client.STOP"
+        const val NETWORK_AUDIT = "app.vetroff.client.NETWORK_AUDIT"
+        @Volatile private var accessReport = AccessReport()
         const val REFRESH_NOTIFICATION = "app.vetroff.client.REFRESH_NOTIFICATION"
         const val PROFILE = "profile"
         @Volatile var traffic: TrafficSample? = null
@@ -715,7 +755,7 @@ class TunnelService : VpnService() {
         private val speedEpoch = java.util.concurrent.atomic.AtomicLong()
         private val processStartedAt = SystemClock.elapsedRealtimeNanos()
 
-        internal fun checkInternet(expected: Bundle, kind: Inspection? = null): Bundle? {
+        internal fun checkInternet(expected: Bundle, kind: Inspection? = null, auditKey: String? = null): Bundle? {
             val expectedRevision = expected.getLong("revision", -1)
             if (expected.getLong("process", -1) != processStartedAt) return null
             if (status != ConnectionStatus.READY || revision != expectedRevision) return null
@@ -727,7 +767,10 @@ class TunnelService : VpnService() {
             val epoch = speedEpoch.get()
             if (speedTest && (epoch % 2L != 0L || !speedEpoch.compareAndSet(epoch, epoch + 1))) return null
             try {
-                if (kind == null) {
+                if (auditKey != null) {
+                    if (!AuditRequests.permitted(auditKey)) return null
+                    result.putString("result", proxy?.inspect(auditKey) ?: native?.inspect(auditKey))
+                } else if (kind == null) {
                     (proxy?.measureInternet() ?: native?.probeLatency())?.takeIf { it in 1..7000 }
                         ?.let { result.putLong("millis", it) }
                 } else {
@@ -748,6 +791,7 @@ class TunnelService : VpnService() {
 
         internal fun snapshot() = Bundle().apply {
             putString("status", status.name)
+            putBundle("access", accessReport.bundle())
             putString("profile", activeProfileId)
             putBundle("route", route)
             val points = rateHistory

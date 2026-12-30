@@ -25,7 +25,11 @@ func Inspect(parent context.Context, dial func(context.Context, string, string) 
 	if dial == nil {
 		return "", errInspect
 	}
-	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+	limit := 20 * time.Second
+	if auditTarget(kind) != "" {
+		limit = 6 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
 	transport := &http.Transport{
 		DialContext: func(_ context.Context, network, address string) (net.Conn, error) {
@@ -34,6 +38,9 @@ func Inspect(parent context.Context, dial func(context.Context, string, string) 
 		DisableCompression: true, MaxResponseHeaderBytes: 32 << 10,
 	}
 	defer transport.CloseIdleConnections()
+	if auditTarget(kind) != "" {
+		return audit(ctx, transport, kind)
+	}
 	result, err := inspect(ctx, transport, "https://speed.cloudflare.com", kind)
 	if err != nil {
 		return "", errInspect
