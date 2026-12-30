@@ -469,15 +469,13 @@ internal fun DiagnosticsScreen(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (state.status == ConnectionStatus.READY) ConnectionLink(state, ru, onOpenConnection)
             NetworkAuditCard(state, actions, ru)
+            if (state.status == ConnectionStatus.READY) ConnectionLink(state, ru, onOpenConnection)
             DiagCard(if (ru) "Состояние VPN" else "VPN state", state.status.name)
             DiagCard(if (ru) "Сеть Android" else "Android network", state.networkStatusText)
             DiagCard(if (ru) "Профиль" else "Profile", profile?.let { "${it.name} · ${it.protocol.label}" } ?: "—")
             DiagCard(if (ru) "Параметры TUN" else "Applied TUN", state.appliedParameters ?: (if (ru) "Туннель не запущен" else "Not running"))
-            if (profile?.protocol == Protocol.VETROFF && !state.vetroffStatusJson.isNullOrBlank() && state.vetroffStatusJson != "{}") {
-                DiagCard("VetroffProxy AAR", state.vetroffStatusJson)
-            }
+            VetroffStatusCard(state, ru)
             if (profile != null) {
                 NativeSurface(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

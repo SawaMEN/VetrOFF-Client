@@ -38,7 +38,7 @@ import app.vetroff.client.core.Inspection
 import app.vetroff.client.core.RatePoint
 import app.vetroff.client.core.ServerProbeResult
 import app.vetroff.client.core.ServerRegionDetector
-import org.json.JSONObject
+import app.vetroff.client.core.VetroffStatus
 import java.util.Locale
 
 private fun ExitInfo.location(ru: Boolean): String {
@@ -60,7 +60,8 @@ internal fun ConnectionLink(state: VetroffUiState, ru: Boolean, onClick: () -> U
     NativeSurface(Modifier.fillMaxWidth()) {
         val title = if (ru) "Подключение" else "Connection"
         NativeSettingsLink(
-            title = listOfNotNull(title, formatUptime(state.connectedSinceElapsed)).joinToString(" · "),
+            title = title,
+            connectedSince = state.connectedSinceElapsed,
             icon = R.drawable.privacy_route,
             summary = summary,
             onClick = onClick,
@@ -95,7 +96,7 @@ internal fun ConnectionSheet(
             val mode = if (route.auto) {
                 if (ru) "Автовыбор" else "Automatic"
             } else if (ru) "Вручную" else "Manual"
-            Section(listOfNotNull(mode, formatUptime(state.connectedSinceElapsed)).joinToString(" · ")) {
+            Section(mode, state.connectedSinceElapsed) {
                 Detail(if (ru) "Сеть устройства" else "Device network", state.networkStatusText)
                 Detail(if (route.exit != null) {
                     if (ru) "Входной узел" else "Entry server"
@@ -132,8 +133,8 @@ internal fun ConnectionSheet(
                 Detail(if (ru) "Запуск" else "Startup", if (ru) "${route.startup} мс" else "${route.startup} ms")
                 if (state.alwaysOn) Detail("Always-on VPN", enabled(true))
                 if (state.lockdown) Detail(if (ru) "Блокировка без VPN" else "Block without VPN", enabled(true))
-                NativeCounters(state.vetroffStatusJson, ru)
             }
+            VetroffStatusCard(state, ru)
             NativeSurface(Modifier.fillMaxWidth()) {
                 Column {
                     NativeSettingsLink(if (ru) "Сменить сервер" else "Change server", R.drawable.settings_layers,
@@ -210,23 +211,42 @@ private fun SpeedSection(checks: ConnectionChecks, actions: VetroffActions, avai
 }
 
 @Composable
-private fun NativeCounters(json: String?, ru: Boolean) {
-    val obj = remember(json) { json?.let { runCatching { JSONObject(it) }.getOrNull() } } ?: return
-    val transport = obj.optJSONObject("transport") ?: return
-    val details = listOf("transport", "security", "tls_backend", "browser_profile")
-        .mapNotNull { transport.optString(it).takeIf { value -> value.isNotBlank() } }
-    if (details.isNotEmpty()) Detail("VetroffProxy", details.joinToString(" · "))
-    if (obj.has("tcp_connections") && obj.has("udp_connections")) {
-        Detail(if (ru) "Соединения" else "Connections",
-            "TCP ${obj.optInt("tcp_connections")} · UDP ${obj.optInt("udp_connections")}")
+internal fun VetroffStatusCard(state: VetroffUiState, ru: Boolean) {
+    if (state.status != ConnectionStatus.READY || state.vetroffStatusJson == null &&
+        state.activeOrSelectedProfile?.protocol != app.vetroff.client.core.Protocol.VETROFF) return
+    val stats = remember(state.vetroffStatusJson) { VetroffStatus.parse(state.vetroffStatusJson) }
+    val version = state.bundledCores.firstOrNull { it.first == "VetroffProxy" }?.second?.substringBefore(" · ")
+    Section(listOfNotNull(if (ru) "Ядро VetroffProxy" else "VetroffProxy core", version).joinToString(" ")) {
+        if (stats == null) {
+            Note(if (ru) "Статистика ядра пока недоступна" else "Core statistics aren't available yet")
+            return@Section
+        }
+        val status = when {
+            stats.closed -> if (ru) "Остановлено" else "Stopped"
+            else -> if (ru) "Работает" else "Running"
+        }
+        Detail(if (ru) "Состояние и транспорт" else "Status and transport",
+            listOfNotNull(status, stats.transport).joinToString(" · "), error = stats.closed)
+        stats.lastRoute?.let { Detail(if (ru) "Последний выбранный маршрут" else "Last selected route", it) }
+        stats.security?.let { Detail(if (ru) "Защита" else "Security", it) }
+        stats.browser?.let { Detail(if (ru) "Профиль браузера" else "Browser profile", it) }
+        val counts = listOfNotNull(stats.tcp?.let { "TCP $it" }, stats.udp?.let { "UDP $it" },
+            stats.pending?.let { if (ru) "в процессе $it" else "$it pending" })
+        if (counts.isNotEmpty()) Detail(if (ru) "Соединения сейчас" else "Current connections", counts.joinToString(" · "))
+        stats.limit?.let { Note(if (ru) "Лимит соединений · $it" else "Connection limit · $it") }
+        stats.networkChanges?.takeIf { it > 0 }?.let {
+            Note(if (ru) "Смен сети за сеанс · $it" else "Network changes this session · $it")
+        }
     }
 }
 
 @Composable
-private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+private fun Section(title: String, connectedSince: Long = 0L, content: @Composable ColumnScope.() -> Unit) {
     Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            val style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+            if (connectedSince > 0) ConnectionTitle(title, connectedSince, style = style)
+            else Text(title, style = style)
             content()
         }
     }
