@@ -28,11 +28,12 @@ import app.vetroff.client.VpnNotifications
 import app.vetroff.client.core.*
 import app.vetroff.client.directNetwork
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 private enum class Mode(val ru: String, val en: String) {
-    ACCESS("Белые списки", "Allowlist"), SITES("Сервисы", "Services"), LEAKS("Утечки", "Leaks");
+    SITES("Сервисы", "Services"), ACCESS("Белые списки", "Allowlist"), LEAKS("Утечки", "Leaks");
     fun title(russian: Boolean) = if (russian) ru else en
 }
 
@@ -41,7 +42,7 @@ internal fun NetworkAuditCard(state: VetroffUiState, actions: VetroffActions, ru
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("display", Context.MODE_PRIVATE) }
     var options by remember { mutableStateOf(AuditOptions.decode(prefs.getString(AuditOptions.KEY, null))) }
-    var tab by rememberSaveable { mutableStateOf(Mode.ACCESS) }
+    var tab by rememberSaveable { mutableStateOf(Mode.SITES) }
     var settings by rememberSaveable { mutableStateOf(false) }
     fun service(next: AuditOptions, command: String = "") {
         if (state.session == null) return
@@ -56,15 +57,23 @@ internal fun NetworkAuditCard(state: VetroffUiState, actions: VetroffActions, ru
     NativeSurface(Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (ru) "Диагностика сети" else "Network checks", Modifier.weight(1f),
+                val heading = if (tab == Mode.SITES) {
+                    if (ru) "Выбрано ${options.services.size} из ${AuditSites.hosts.size}" else "${options.services.size} of ${AuditSites.hosts.size} selected"
+                } else tab.title(ru)
+                Text(heading, Modifier.weight(1f),
                     style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                IconButton(onClick = { settings = true }) {
-                    Icon(painterResource(R.drawable.native_settings), if (ru) "Настроить проверки" else "Configure checks")
+                NativeTextButton(onClick = { settings = true }) {
+                    Icon(painterResource(R.drawable.native_settings), null, Modifier.size(17.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(if (ru) "Настроить" else "Configure")
                 }
             }
-            ScrollableTabRow(selectedTabIndex = tab.ordinal, edgePadding = 0.dp, containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+            TabRow(selectedTabIndex = tab.ordinal, containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
                 Mode.entries.forEach { mode ->
-                    Tab(selected = tab == mode, onClick = { tab = mode }, text = { Text(mode.title(ru)) })
+                    Tab(selected = tab == mode, onClick = { tab = mode }) {
+                        Text(if (ru && mode == Mode.ACCESS) "БС" else mode.title(ru),
+                            Modifier.padding(vertical = 14.dp), style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
             // Dispose jobs and private results with the session or underlying network.
@@ -100,7 +109,10 @@ private fun AuditBody(
         }.apply { configure(options.copy(automatic = false)) }
     }
     val access = if (session != null) state.access else manual
-    var sites by remember { mutableStateOf(emptyMap<String, SiteReply>()) }
+    var vpnSites by remember { mutableStateOf(emptyMap<String, ServiceMeasurement>()) }
+    var directSites by remember { mutableStateOf(emptyMap<String, ServiceMeasurement>()) }
+    // Permission to compare directly is local to this screen and the current network.
+    var compare by remember { mutableStateOf(false) }
     var leaks by remember { mutableStateOf(emptyMap<LeakCheck, LeakResult>()) }
     var revealed by remember { mutableStateOf(false) }
     var operation by remember { mutableStateOf<Mode?>(null) }
@@ -109,6 +121,8 @@ private fun AuditBody(
     DisposableEffect(owner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
+                compare = false
+                directSites = emptyMap()
                 revealed = false
                 leaks = emptyMap()
                 job?.cancel()
@@ -168,25 +182,40 @@ private fun AuditBody(
         NativeOutlinedButton(edit, Modifier.fillMaxWidth()) { Text(if (ru) "Настроить" else "Configure") }
         return
     }
-    Note(if (isLeak) {
-        if (ru) "Сравним адреса напрямую и через VPN на ipleak.net. Сайт увидит оба IP. DNS проверяется по уникальным именам. Адреса не сохраняются."
-        else "Compare direct and VPN addresses on ipleak.net. It sees both IPs. Unique hostnames test DNS. Addresses are not stored."
-    } else if (ru) "HTTPS через активный сервер. Ответ сайта не гарантирует вход в аккаунт или доступ к контенту."
-    else "HTTPS via the active server. Site reachability does not guarantee account or content access.")
-    if (session == null) {
-        Text(if (ru) "Сначала подключите VPN" else "Connect VPN first", color = scheme.primary)
-        return
+    if (isLeak) {
+        Note(if (ru) "Сравним адреса напрямую и через VPN на ipleak.net. Сайт увидит оба IP. DNS проверяется по уникальным именам. Адреса не сохраняются."
+            else "Compare direct and VPN addresses on ipleak.net. It sees both IPs. Unique hostnames test DNS. Addresses are not stored.")
+        if (session == null) {
+            Text(if (ru) "Сначала подключите VPN" else "Connect VPN first", color = scheme.primary)
+            return
+        }
+    } else if (session != null) {
+        NativeSwitchRow(if (ru) "Сравнить без VPN" else "Compare without VPN",
+            if (compare) (if (ru) "Сайты увидят IP вашей сети" else "Sites will see your network IP") else null,
+            null, compare, operation == null && state.networkHandle != null) {
+            compare = it
+            if (!it) directSites = emptyMap()
+        }
+    } else {
+        Note(if (ru) "VPN отключён. При прямой проверке сайты увидят IP вашей сети."
+            else "VPN is off. Direct checks expose your network IP to these sites.")
     }
-    val done = if (isLeak) leaks.size else sites.size
+    val direct = !isLeak && (session == null || compare)
+    val total = if (direct && session != null) 2 * count else count
+    val done = if (isLeak) leaks.size else vpnSites.size + directSites.size
     NativeButton(onClick = {
         if (operation != null) {
             job?.cancel()
         } else {
-            operation = tab
             val network = context.directNetwork()
+            if (direct && (network == null || network.networkHandle != state.networkHandle)) {
+                Toast.makeText(context, if (ru) "Исходная сеть недоступна" else "Underlying network unavailable", Toast.LENGTH_SHORT).show()
+                return@NativeButton
+            }
+            operation = tab
             job = scope.launch {
                 try {
-                    if (isLeak) {
+                    if (isLeak && session != null) {
                         revealed = false
                         leaks = emptyMap()
                         for (kind in options.leaks) {
@@ -196,24 +225,42 @@ private fun AuditBody(
                             leaks = leaks + (kind to result)
                         }
                     } else {
-                        sites = emptyMap()
-                        AuditRequests.sites(context, targets, session = session) { sites = it }
+                        vpnSites = emptyMap()
+                        directSites = emptyMap()
+                        coroutineScope {
+                            if (session != null) launch {
+                                AuditRequests.services(context, targets, session = session) { host, value ->
+                                    vpnSites = vpnSites + (host to value)
+                                }
+                            }
+                            if (direct && network != null) launch {
+                                AuditRequests.services(context, targets, network = network) { host, value ->
+                                    if (context.directNetwork() == network) directSites = directSites + (host to value)
+                                }
+                            }
+                        }
                     }
                 } finally {
                     operation = null
                 }
             }
         }
-    }, modifier = Modifier.fillMaxWidth(), enabled = ready && (operation != null || !access.busy)) {
+    }, modifier = Modifier.fillMaxWidth(), enabled = operation != null ||
+        (ready && !access.busy && (!direct || state.networkHandle != null))) {
         Text(when {
-            operation != null && operation == tab -> if (ru) "Остановить · $done из $count" else "Stop · $done of $count"
+            operation != null && operation == tab -> if (ru) "Остановить · $done из $total" else "Stop · $done of $total"
             operation != null -> if (ru) "Остановить проверку" else "Stop current check"
             isLeak -> if (ru) "Проверить утечки" else "Test for leaks"
-            else -> if (ru) "Проверить сервисы · $count" else "Test services · $count"
+            session == null -> if (ru) "Проверить без VPN" else "Check without VPN"
+            compare -> if (ru) "Сравнить оба маршрута" else "Compare both routes"
+            else -> if (ru) "Проверить через VPN" else "Check via VPN"
         })
     }
     if (!isLeak) {
-        SiteRows(targets, sites, ru, if (ru) "Доступно" else "Available")
+        val running = operation == Mode.SITES
+        ServiceTable(targets, directSites, vpnSites, running && direct, running && session != null, ru)
+        Note(if (ru) "Задержка HTTPS — медиана трёх запросов после настройки TLS. Нажмите на строку, чтобы увидеть замеры. Ответ сайта не гарантирует вход или воспроизведение видео."
+            else "HTTPS delay is the median of three requests after TLS setup. Tap a row for samples. Responses do not guarantee login or playback.")
         return
     }
     if (leaks.isNotEmpty()) {
@@ -254,7 +301,7 @@ private fun Note(value: String) = Text(value, style = MaterialTheme.typography.b
 
 @Composable
 private fun SiteRows(targets: List<AuditSite>, replies: Map<String, SiteReply>, ru: Boolean, title: String) {
-    val answered = targets.count { replies[it.host]?.available == true }
+    val answered = targets.count { replies[it.host]?.responded == true }
     Text("$title · $answered/${targets.size}", style = MaterialTheme.typography.titleSmall)
     for (target in targets) {
         val reply = replies[target.host]
@@ -263,15 +310,20 @@ private fun SiteRows(targets: List<AuditSite>, replies: Map<String, SiteReply>, 
             val label = when {
                 reply == null -> "—"
                 !reply.responded -> if (ru) "Нет ответа" else "No response"
-                !reply.available -> "HTTP ${reply.code}"
+                !reply.available -> if (ru) "Есть ответ · HTTP ${reply.code}" else "Answered · HTTP ${reply.code}"
+                reply.millis <= 0 -> if (ru) "Есть ответ" else "Answered"
                 else -> "${reply.millis} " + if (ru) "мс" else "ms"
             }
             Text(label, style = MaterialTheme.typography.labelLarge, color = when {
                 reply == null -> MaterialTheme.colorScheme.onSurfaceVariant
-                reply.available -> MaterialTheme.colorScheme.primary
+                reply.responded -> MaterialTheme.colorScheme.primary
                 else -> MaterialTheme.colorScheme.error
             })
         }
+    }
+    if (targets.any { replies[it.host]?.code == 498 }) {
+        Note(if (ru) "HTTP 498 · сайт ответил, но отклонил запрос проверки. Для БС это подтверждает связь с сайтом."
+            else "HTTP 498 · the site rejected the check. For allowlist detection it still counts as a response.")
     }
 }
 

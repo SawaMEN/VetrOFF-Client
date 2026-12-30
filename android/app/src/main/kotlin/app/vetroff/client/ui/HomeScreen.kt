@@ -197,6 +197,7 @@ internal fun HomeScreen(
                     Spacer(Modifier.width(8.dp))
                     Text(if (ru) "Добавить профиль" else "Add profile")
                 }
+                ServiceCheckLink(ru, onOpenDiagnostics)
             }
             return@Column
         }
@@ -279,13 +280,11 @@ internal fun HomeScreen(
                         }
                     }
 
-                    if (state.status != ConnectionStatus.READY) {
+                    if (state.status == ConnectionStatus.FAILED) {
                         NativeTextButton(onClick = onOpenDiagnostics) {
-                            Text(if (state.status == ConnectionStatus.FAILED) {
-                                if (ru) "Открыть диагностику ошибки" else "Open error diagnostics"
-                            } else if (ru) "Диагностика сети" else "Network diagnostics")
+                            Text(if (ru) "Открыть диагностику ошибки" else "Open error diagnostics")
                         }
-                    }
+                    } else ServiceCheckLink(ru, onOpenDiagnostics)
                 }
 
                 if (state.status == ConnectionStatus.READY) {
@@ -453,6 +452,15 @@ private fun HomeProfileTile(
 }
 
 @Composable
+private fun ServiceCheckLink(ru: Boolean, onClick: () -> Unit) {
+    NativeTextButton(onClick = onClick) {
+        Icon(painterResource(R.drawable.home_health), null, Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(if (ru) "Проверка сервисов и сети" else "Service and network checks")
+    }
+}
+
+@Composable
 private fun connectionAccent(status: ConnectionStatus, launching: Boolean): Color = when {
     launching || status == ConnectionStatus.STARTING || status == ConnectionStatus.STOPPING -> Color(0xFFF2B84B)
     status == ConnectionStatus.FAILED -> Color(0xFFD32F2F)
@@ -497,11 +505,7 @@ private fun ConnectionButtonCard(
     val statusLabel = when {
         starting -> if (ru) "Подключение…" else "Connecting…"
         stopping -> if (ru) "Отключение…" else "Disconnecting…"
-        ready -> {
-            val up = formatUptime(state.connectedSinceElapsed)
-            if (up != null) (if (ru) "Подключено · $up" else "Connected · $up")
-            else (if (ru) "Подключено" else "Connected")
-        }
+        ready -> if (ru) "Подключено" else "Connected"
         failed -> if (ru) "Ошибка подключения" else "Connection failed"
         else -> if (ru) "Отключено" else "Disconnected"
     }
@@ -627,7 +631,12 @@ private fun ConnectionButtonCard(
                     }
                 }
             }
-            NativeAnimatedText(text = statusLabel, label = "statusLabel") { shown ->
+            if (ready && !transitioning) {
+                ConnectionTitle(
+                    statusLabel, state.connectedSinceElapsed, Modifier.heightIn(min = 24.dp),
+                    MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center), scheme.onSurfaceVariant,
+                )
+            } else NativeAnimatedText(text = statusLabel, label = "statusLabel") { shown ->
                 Text(
                     shown,
                     Modifier.heightIn(min = 24.dp),

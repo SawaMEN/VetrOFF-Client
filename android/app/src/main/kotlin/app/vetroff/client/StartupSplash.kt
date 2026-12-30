@@ -1,6 +1,7 @@
 package app.vetroff.client
 
-import android.animation.ObjectAnimator
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.graphics.Bitmap
@@ -16,6 +17,7 @@ import android.view.View
 import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
+import androidx.core.view.doOnPreDraw
 import kotlin.math.roundToInt
 
 internal class StartupSplash(
@@ -24,65 +26,93 @@ internal class StartupSplash(
     private val reduceMotion: Boolean,
 ) {
     private var cover: FrameLayout? = null
-    private var rotation: ObjectAnimator? = null
-    private val finish = Runnable(::remove)
+    private var animation: ValueAnimator? = null
+    private val begin = Runnable {
+        if (cover != null && animation?.isStarted == false) animation?.start()
+    }
 
     fun show() {
-        val animated = !reduceMotion && ValueAnimator.areAnimatorsEnabled()
+        // With animations disabled let Android go straight to the first application frame.
+        if (reduceMotion || !ValueAnimator.areAnimatorsEnabled()) return
         val metrics = activity.resources.displayMetrics
         val size = minOf((192 * metrics.density).roundToInt(), metrics.widthPixels, metrics.heightPixels * 2 / 3)
         val overlay = FrameLayout(activity).apply {
-            background = GradientDrawable().apply {
-                gradientType = GradientDrawable.RADIAL_GRADIENT
-                colors = intArrayOf(0xFF092334.toInt(), 0xFF020506.toInt())
-                gradientRadius = size * 1.55f
-            }
+            setBackgroundColor(0xFF020506.toInt())
             isClickable = true
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
-
-        fun layer(image: Bitmap, width: Int = size, height: Int = size) = ImageView(activity).apply {
+        val glow = View(activity).apply {
+            background = GradientDrawable().apply {
+                gradientType = GradientDrawable.RADIAL_GRADIENT
+                colors = intArrayOf(0xFF0B2B40.toInt(), 0xFF020506.toInt())
+                gradientRadius = size * 1.45f
+            }
+            alpha = 0f
+        }
+        overlay.addView(glow, FrameLayout.LayoutParams(-1, -1))
+        val symbol = FrameLayout(activity)
+        overlay.addView(symbol, FrameLayout.LayoutParams(size, size, Gravity.CENTER))
+        fun layer(image: Bitmap) = ImageView(activity).apply {
             scaleType = ImageView.ScaleType.FIT_XY
             setImageBitmap(image)
-            overlay.addView(this, FrameLayout.LayoutParams(width, height, Gravity.CENTER))
+            symbol.addView(this, FrameLayout.LayoutParams(-1, -1))
         }
 
         val mark = BitmapFactory.decodeResource(activity.resources, R.drawable.vetroff_launcher)
-        val fan = if (animated) {
-            val blades = layer(rotor(mark))
-            layer(housing(mark))
-            blades
-        } else layer(mark)
+        val fan = layer(rotor(mark))
+        layer(housing(mark))
+        fan.pivotX = size * .5f
+        fan.pivotY = size * 260f / 512f
 
-        // The wordmark is the lower band of the original 512 px logo.
         val logo = BitmapFactory.decodeResource(activity.resources, R.drawable.vetroff_app_logo)
-        val title = layer(Bitmap.createBitmap(logo, 0, 382, 512, 94), size * 87 / 100, size * 16 / 100)
-        title.translationY = size * .60f
-
-        if (Build.VERSION.SDK_INT >= 31) activity.splashScreen.setOnExitAnimationListener { it.remove() }
-        host.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+        val title = ImageView(activity).apply {
+            scaleType = ImageView.ScaleType.FIT_XY
+            setImageBitmap(Bitmap.createBitmap(logo, 0, 382, 512, 94))
+            alpha = 0f
+        }
+        overlay.addView(title, FrameLayout.LayoutParams(size * 87 / 100, size * 16 / 100, Gravity.CENTER))
         cover = overlay
-        if (!animated) {
-            host.postDelayed(finish, 180L)
-            return
-        }
-
-        title.alpha = 0f
-        overlay.postOnAnimation {
-            if (cover !== overlay) return@postOnAnimation
-            // The centre of the VPN badge is four source pixels below the centre of the rim.
-            fan.pivotX = size * .5f
-            fan.pivotY = size * 260f / 512f
-            rotation = ObjectAnimator.ofFloat(fan, View.ROTATION, 0f, 360f).apply {
-                duration = 1050L
-                repeatCount = ValueAnimator.INFINITE
-                interpolator = LinearInterpolator()
-                start()
+        animation = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 940L
+            interpolator = LinearInterpolator()
+            // The ring, blades and wordmark are separate cached layers. Only transform them per frame.
+            addUpdateListener {
+                val t = it.animatedFraction
+                val enter = smooth(t / .44f)
+                val exit = smooth((t - .76f) / .24f)
+                fan.rotation = 365f * t * t * (2f - t)
+                glow.alpha = enter
+                symbol.scaleX = 1f + .035f * enter - .10f * exit
+                symbol.scaleY = symbol.scaleX
+                symbol.translationY = -size * .09f * enter
+                title.translationY = size * (.64f - .11f * enter + .03f * exit)
+                title.alpha = smooth((t - .08f) / .36f)
+                overlay.alpha = 1f - exit
             }
-            title.animate().alpha(1f).setDuration(250L).start()
-            overlay.animate().alpha(0f).setStartDelay(950L).setDuration(200L).withEndAction(finish).start()
-            host.postDelayed(finish, 1300L)
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) = remove()
+            })
         }
+        // Starting on attachment used to spend the animation behind the system splash
+        // while Compose rendered the first frame. Wait for the actual handoff instead.
+        if (Build.VERSION.SDK_INT >= 31) {
+            activity.splashScreen.setOnExitAnimationListener { splash ->
+                splash.remove()
+                overlay.removeCallbacks(begin)
+                overlay.postOnAnimation(begin)
+            }
+        }
+        host.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+        overlay.doOnPreDraw {
+            // Warm starts may have no platform splash and therefore no exit callback.
+            if (Build.VERSION.SDK_INT >= 31) overlay.postDelayed(begin, 180L)
+            else overlay.postOnAnimation(begin)
+        }
+    }
+
+    private fun smooth(value: Float): Float {
+        val x = value.coerceIn(0f, 1f)
+        return x * x * (3f - 2f * x)
     }
 
     // Render once. Repeating the unobstructed right-hand blade avoids spinning the blue airflow
@@ -145,13 +175,16 @@ internal class StartupSplash(
     }
 
     fun remove() {
-        host.removeCallbacks(finish)
-        rotation?.cancel()
-        rotation = null
-        cover?.let {
-            cover = null
-            it.animate().cancel()
-            host.removeView(it)
+        val overlay = cover ?: return
+        cover = null
+        overlay.removeCallbacks(begin)
+        if (Build.VERSION.SDK_INT >= 31) activity.splashScreen.clearOnExitAnimationListener()
+        animation?.apply {
+            removeAllListeners()
+            removeAllUpdateListeners()
+            cancel()
         }
+        animation = null
+        host.removeView(overlay)
     }
 }

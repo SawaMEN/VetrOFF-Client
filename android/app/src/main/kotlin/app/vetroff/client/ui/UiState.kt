@@ -1,7 +1,6 @@
 package app.vetroff.client.ui
 
 import android.content.Context
-import android.os.SystemClock
 import app.vetroff.client.RouteSnapshot
 import app.vetroff.client.core.ConnectionChecks
 import app.vetroff.client.core.Inspection
@@ -232,12 +231,6 @@ internal fun formatBytes(bytes: Long, ru: Boolean): String {
     }
     val num = if (idx == 0) bytes.toString() else String.format(Locale.getDefault(), "%.1f", current)
     return "$num ${units[idx]}"
-}
-
-internal fun formatUptime(connectedSinceElapsed: Long): String? {
-    if (connectedSinceElapsed <= 0L) return null
-    val sec = ((SystemClock.elapsedRealtime() - connectedSinceElapsed) / 1000L).coerceAtLeast(0L)
-    return String.format(Locale.ROOT, "%02d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60)
 }
 
 internal fun tr(context: Context, ru: String, en: String): String = AppLocale.tr(context, ru, en)

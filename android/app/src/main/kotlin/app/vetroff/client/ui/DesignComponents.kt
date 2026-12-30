@@ -186,6 +186,7 @@ internal fun NativeSettingsLink(
     onClick: () -> Unit,
     summary: String? = null,
     enabled: Boolean = true,
+    connectedSince: Long = 0L,
 ) {
     Row(
         Modifier
@@ -199,7 +200,8 @@ internal fun NativeSettingsLink(
     ) {
         NativeIconBadge(icon, enabled)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
+            if (connectedSince > 0) ConnectionTitle(title, connectedSince)
+            else Text(title, style = MaterialTheme.typography.titleMedium)
             if (!summary.isNullOrBlank()) {
                 Text(
                     summary,

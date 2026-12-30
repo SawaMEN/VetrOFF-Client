@@ -13,6 +13,7 @@ import app.vetroff.client.core.AuditSite
 import app.vetroff.client.core.AuditSites
 import app.vetroff.client.core.LeakCheck
 import app.vetroff.client.core.LeakResult
+import app.vetroff.client.core.ServiceMeasurement
 import app.vetroff.client.core.SiteReply
 import java.net.Proxy
 import java.net.URL
@@ -102,9 +103,16 @@ internal object AuditRequests {
             http.setRequestProperty("Accept-Encoding", "identity")
             http.setRequestProperty("User-Agent", "VetrOFF/1.0 (Android; network diagnostics)")
             http.setRequestProperty("Cache-Control", "no-store")
-            val start = SystemClock.elapsedRealtime()
+            if (key.startsWith("site:")) {
+                // Open a fresh HTTPS connection on the selected network before starting the timer.
+                http.setRequestProperty("Connection", "close")
+                http.connect()
+                val start = SystemClock.elapsedRealtimeNanos()
+                val code = http.responseCode
+                val elapsed = SystemClock.elapsedRealtimeNanos() - start
+                return "$code,${(elapsed / 1_000_000L).coerceAtLeast(1)}"
+            }
             val code = http.responseCode
-            if (key.startsWith("site:")) return "$code,${(SystemClock.elapsedRealtime() - start).coerceAtLeast(1)}"
             if (code != 200) return null
             return http.inputStream.use { input ->
                 val bytes = ByteArray(16385)
@@ -146,14 +154,36 @@ internal object AuditRequests {
         val results = linkedMapOf<String, SiteReply>()
         targets.map { site ->
             async {
-                val fields = request(context, "site:${site.host}", network, session)?.split(',')
+                val reply = SiteReply.decode(request(context, "site:${site.host}", network, session))
                 ensureActive()
-                val code = fields?.getOrNull(0)?.toIntOrNull() ?: 0
-                results[site.host] = SiteReply(code, fields?.getOrNull(1)?.toLongOrNull() ?: 0L)
+                results[site.host] = reply
                 progress(results.toMap())
             }
         }.awaitAll()
         results.toMap()
+    }
+
+    // Only the manual service table takes multiple samples. Background allowlist checks stay cheap.
+    suspend fun services(
+        context: Context, targets: List<AuditSite>, network: Network? = null, session: TunnelClient.Session? = null,
+        progress: (String, ServiceMeasurement) -> Unit,
+    ) = coroutineScope {
+        require((session == null) != (network == null))
+        targets.map { site ->
+            async {
+                val samples = mutableListOf<SiteReply>()
+                for (i in 1..ServiceMeasurement.COUNT) {
+                    ensureActive()
+                    val reply = SiteReply.decode(request(context, "site:${site.host}", network, session))
+                    ensureActive()
+                    samples.add(reply)
+                    // Don't retry a refusal or a timeout three times.
+                    if (!reply.available) break
+                }
+                progress(site.host, ServiceMeasurement(samples))
+            }
+        }.awaitAll()
+        Unit
     }
 
     suspend fun leak(context: Context, kind: LeakCheck, network: Network?, session: TunnelClient.Session): LeakResult = coroutineScope {

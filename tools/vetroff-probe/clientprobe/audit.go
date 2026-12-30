@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -43,14 +45,28 @@ func audit(ctx context.Context, tr http.RoundTripper, kind string) (string, erro
 	req.Header.Set("Cache-Control", "no-store")
 	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("User-Agent", "VetrOFF/1.0 (Android; network diagnostics)")
-	start := time.Now()
+	var start atomic.Pointer[time.Time]
+	if strings.HasPrefix(kind, "site:") {
+		// One fresh connection per sample. Match the Android timer by excluding
+		// the route dial, DNS, SOCKS negotiation and TLS handshake.
+		req.Close = true
+		trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) {
+			now := time.Now()
+			start.Store(&now)
+		}}
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	}
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
 		return "", errInspect
 	}
 	defer resp.Body.Close()
 	if strings.HasPrefix(kind, "site:") {
-		return strconv.Itoa(resp.StatusCode) + "," + strconv.FormatInt(max(1, time.Since(start).Milliseconds()), 10), nil
+		var ms int64
+		if when := start.Load(); when != nil {
+			ms = max(1, time.Since(*when).Milliseconds())
+		}
+		return strconv.Itoa(resp.StatusCode) + "," + strconv.FormatInt(ms, 10), nil
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", errInspect
