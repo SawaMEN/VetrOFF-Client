@@ -216,7 +216,7 @@ internal fun HomeScreen(
                         profile = selected,
                         automatic = state.automatic,
                         subscription = activeSubscription,
-                        busy = state.loadingSubscription,
+                        busy = activeSubscription?.id in state.refreshingSubscriptions,
                         ru = ru,
                         onClick = onOpenProfilesSheet,
                         onRefresh = { activeSubscription?.let(actions::refreshSubscription) },
@@ -247,7 +247,7 @@ internal fun HomeScreen(
                         Row(
                             Modifier
                                 .clip(RoundedCornerShape(14.dp))
-                                .clickable(enabled = !state.probing && state.checks.running == null) { actions.testServer(selected) }
+                                .clickable(enabled = probe != ServerProbeResult.Running) { actions.testServer(selected) }
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -303,7 +303,8 @@ internal fun HomeScreen(
                         profile = selected,
                         automatic = state.automatic,
                         connected = state.status == ConnectionStatus.READY,
-                        probing = state.probing || state.checks.running != null,
+                        probing = state.probeResults[selected] == ServerProbeResult.Running &&
+                            (!state.automatic || state.status == ConnectionStatus.READY),
                         chainSummary = state.chainSummary.takeIf { state.status == ConnectionStatus.READY },
                         ru = ru,
                         onOpenServers = onOpenServersSheet,
@@ -388,7 +389,7 @@ private fun HomeProfileTile(
             Column(
                 Modifier
                     .weight(1f)
-                    .clickable(enabled = !busy, role = Role.Button, onClick = onClick)
+                    .clickable(role = Role.Button, onClick = onClick)
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -533,7 +534,7 @@ private fun ConnectionButtonCard(
         label = "btnContentColor",
     )
     val view = LocalView.current
-    val canClick = !stopping && (ready || starting || (!state.loadingSubscription && !state.readingDocument && state.profiles.selected != null))
+    val canClick = !stopping && (ready || starting || (!state.readingDocument && state.profiles.selected != null))
 
     BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         val buttonSize = minOf((176 * LocalDensity.current.fontScale.coerceIn(1f, 1.5f)).dp, maxWidth - 48.dp)

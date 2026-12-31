@@ -77,7 +77,7 @@ internal fun NetworkAuditCard(state: VetroffUiState, actions: VetroffActions, ru
                 }
             }
             // Dispose jobs and private results with the session or underlying network.
-            key(state.session, state.networkHandle, options) {
+            key(state.session, state.networkHandle) {
                 AuditBody(state, options, tab, ru, { settings = true }, actions::openNotificationSettings) { service(options, it) }
             }
         }
@@ -87,8 +87,10 @@ internal fun NetworkAuditCard(state: VetroffUiState, actions: VetroffActions, ru
         if (next != options) {
             prefs.edit().putString(AuditOptions.KEY, next.encode()).apply()
             options = next
-            VpnNotifications.clearAlert(context)
-            service(next)
+            if (tab == Mode.ACCESS) {
+                VpnNotifications.clearAlert(context)
+                service(next)
+            }
         }
     }
 }
@@ -102,12 +104,14 @@ private fun AuditBody(
     val scope = rememberCoroutineScope()
     val session = state.session
     var manual by remember { mutableStateOf(AccessReport()) }
+    val notify by rememberUpdatedState(options.notify)
     val local = remember {
         AccessMonitor(context, scope) { report ->
             manual = report
-            if (report.state == AccessState.RESTRICTED && options.notify) VpnNotifications.offlineAlert(context)
-        }.apply { configure(options.copy(automatic = false)) }
+            if (report.state == AccessState.RESTRICTED && notify) VpnNotifications.offlineAlert(context)
+        }
     }
+    LaunchedEffect(options) { local.configure(options.copy(automatic = false)) }
     val access = if (session != null) state.access else manual
     var vpnSites by remember { mutableStateOf(emptyMap<String, ServiceMeasurement>()) }
     var directSites by remember { mutableStateOf(emptyMap<String, ServiceMeasurement>()) }
@@ -115,8 +119,24 @@ private fun AuditBody(
     var compare by remember { mutableStateOf(false) }
     var leaks by remember { mutableStateOf(emptyMap<LeakCheck, LeakResult>()) }
     var revealed by remember { mutableStateOf(false) }
-    var operation by remember { mutableStateOf<Mode?>(null) }
-    var job by remember { mutableStateOf<Job?>(null) }
+    var serviceJob by remember { mutableStateOf<Job?>(null) }
+    var leakJob by remember { mutableStateOf<Job?>(null) }
+    // Only invalidate the tab whose targets changed.
+    DisposableEffect(options.services) {
+        onDispose {
+            serviceJob?.cancel()
+            vpnSites = emptyMap()
+            directSites = emptyMap()
+            compare = false
+        }
+    }
+    DisposableEffect(options.leaks) {
+        onDispose {
+            leakJob?.cancel()
+            leaks = emptyMap()
+            revealed = false
+        }
+    }
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -125,7 +145,8 @@ private fun AuditBody(
                 directSites = emptyMap()
                 revealed = false
                 leaks = emptyMap()
-                job?.cancel()
+                serviceJob?.cancel()
+                leakJob?.cancel()
                 if (manual.busy) local.clear()
             }
         }
@@ -134,7 +155,7 @@ private fun AuditBody(
     }
     val targets = AuditSites.services.filter { it.host in options.services }
     val scheme = MaterialTheme.colorScheme
-    val ready = !state.busy && state.checks.running == null
+    val ready = !state.busy
     if (tab == Mode.ACCESS) {
         val summary = when {
             !options.enabled -> if (ru) "Проверка БС выключена" else "Allowlist check off"
@@ -166,7 +187,7 @@ private fun AuditBody(
                 VpnNotifications.clearAlert(context)
                 local.start()
             }
-        }, modifier = Modifier.fillMaxWidth(), enabled = ready && operation == null) {
+        }, modifier = Modifier.fillMaxWidth(), enabled = access.busy || ready) {
             Text(if (access.busy) (if (ru) "Остановить" else "Stop") else if (ru) "Проверить БС" else "Check allowlist")
         }
         if (access.timestamp > 0) Note((if (ru) "Последний замер · " else "Last check · ") + DateFormat.format("dd.MM HH:mm:ss", access.timestamp))
@@ -192,7 +213,7 @@ private fun AuditBody(
     } else if (session != null) {
         NativeSwitchRow(if (ru) "Сравнить без VPN" else "Compare without VPN",
             if (compare) (if (ru) "Сайты увидят IP вашей сети" else "Sites will see your network IP") else null,
-            null, compare, operation == null && state.networkHandle != null) {
+            null, compare, serviceJob == null && state.networkHandle != null) {
             compare = it
             if (!it) directSites = emptyMap()
         }
@@ -203,17 +224,17 @@ private fun AuditBody(
     val direct = !isLeak && (session == null || compare)
     val total = if (direct && session != null) 2 * count else count
     val done = if (isLeak) leaks.size else vpnSites.size + directSites.size
+    val job = if (isLeak) leakJob else serviceJob
     NativeButton(onClick = {
-        if (operation != null) {
-            job?.cancel()
+        if (job != null) {
+            job.cancel()
         } else {
             val network = context.directNetwork()
             if (direct && (network == null || network.networkHandle != state.networkHandle)) {
                 Toast.makeText(context, if (ru) "Исходная сеть недоступна" else "Underlying network unavailable", Toast.LENGTH_SHORT).show()
                 return@NativeButton
             }
-            operation = tab
-            job = scope.launch {
+            val next = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                 try {
                     if (isLeak && session != null) {
                         revealed = false
@@ -241,15 +262,16 @@ private fun AuditBody(
                         }
                     }
                 } finally {
-                    operation = null
+                    if (isLeak) leakJob = null else serviceJob = null
                 }
             }
+            if (isLeak) leakJob = next else serviceJob = next
+            next.start()
         }
-    }, modifier = Modifier.fillMaxWidth(), enabled = operation != null ||
-        (ready && !access.busy && (!direct || state.networkHandle != null))) {
+    }, modifier = Modifier.fillMaxWidth(), enabled = job != null ||
+        (ready && (!direct || state.networkHandle != null))) {
         Text(when {
-            operation != null && operation == tab -> if (ru) "Остановить · $done из $total" else "Stop · $done of $total"
-            operation != null -> if (ru) "Остановить проверку" else "Stop current check"
+            job != null -> if (ru) "Остановить · $done из $total" else "Stop · $done of $total"
             isLeak -> if (ru) "Проверить утечки" else "Test for leaks"
             session == null -> if (ru) "Проверить без VPN" else "Check without VPN"
             compare -> if (ru) "Сравнить оба маршрута" else "Compare both routes"
@@ -257,7 +279,7 @@ private fun AuditBody(
         })
     }
     if (!isLeak) {
-        val running = operation == Mode.SITES
+        val running = serviceJob != null
         ServiceTable(targets, directSites, vpnSites, running && direct, running && session != null, ru)
         Note(if (ru) "Задержка HTTPS — медиана трёх запросов после настройки TLS. Нажмите на строку, чтобы увидеть замеры. Ответ сайта не гарантирует вход или воспроизведение видео."
             else "HTTPS delay is the median of three requests after TLS setup. Tap a row for samples. Responses do not guarantee login or playback.")

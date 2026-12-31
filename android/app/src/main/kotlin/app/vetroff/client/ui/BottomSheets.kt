@@ -93,9 +93,9 @@ internal fun AddProfileSheet(
     var selectedProto by rememberSaveable { mutableStateOf(Protocol.VETROFF.name) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
-    val busy = state.loadingSubscription || state.readingDocument
+    val busy = state.readingDocument
 
-    NativeModalSheet(onDismissRequest = onDismiss, sheetMaxWidth = 460.dp, canDismiss = !busy) {
+    NativeModalSheet(onDismissRequest = onDismiss, sheetMaxWidth = 460.dp) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -315,7 +315,7 @@ internal fun ProfilesSheet(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(if (ru) "Профили" else "Profiles", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 if (state.profiles.subscriptions.isNotEmpty()) {
-                    IconButton(onClick = actions::refreshAllSubscriptions, enabled = !state.loadingSubscription) {
+                    IconButton(onClick = actions::refreshAllSubscriptions, enabled = state.canRefreshSubscriptions) {
                         Icon(painterResource(R.drawable.native_refresh), contentDescription = "Refresh all")
                     }
                 }
@@ -501,21 +501,21 @@ internal fun ServersSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    if (state.probing) (if (ru) "Проверка: ${state.probeCompleted}/${state.probeTotal}" else "Testing: ${state.probeCompleted}/${state.probeTotal}")
+                    if (state.testingBatch) (if (ru) "Проверка: ${state.probeCompleted}/${state.probeTotal}" else "Testing: ${state.probeCompleted}/${state.probeTotal}")
                     else (if (ru) "Показано: ${visible.size}" else "Shown: ${visible.size}"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
                 NativeTextButton(
-                    onClick = { if (state.probing) actions.cancelProbes() else actions.testServers(visible) },
-                    enabled = state.probing || visible.isNotEmpty(),
+                    onClick = { if (state.testingBatch) actions.cancelProbes() else actions.testServers(visible) },
+                    enabled = state.testingBatch || visible.isNotEmpty(),
                 ) {
-                    Text(if (state.probing) (if (ru) "Стоп" else "Stop") else (if (ru) "Проверить все" else "Test all"))
+                    Text(if (state.testingBatch) (if (ru) "Стоп" else "Stop") else (if (ru) "Проверить все" else "Test all"))
                 }
                 NativeTextButton(
                     onClick = { actions.chooseFastestServer(visible) },
-                    enabled = !state.probing && !state.busy && visible.isNotEmpty(),
+                    enabled = !state.choosingFastest && !state.busy && visible.any { !it.removedFromSubscription },
                 ) {
                     Text(if (ru) "Самый быстрый" else "Fastest")
                 }
@@ -590,7 +590,7 @@ internal fun ServersSheet(
                                 ServerProbeResult.Failed -> Text(if (ru) "Сбой" else "Fail", style = MaterialTheme.typography.labelSmall, color = scheme.error)
                                 null -> Unit
                             }
-                            IconButton(onClick = { actions.testServer(profile) }, enabled = !state.probing) {
+                            IconButton(onClick = { actions.testServer(profile) }, enabled = probe != ServerProbeResult.Running) {
                                 Icon(painterResource(R.drawable.native_flash), contentDescription = "Ping", Modifier.size(20.dp), tint = scheme.primary)
                             }
                             IconButton(onClick = { onDismiss(); onOpenDetails(profile) }) {

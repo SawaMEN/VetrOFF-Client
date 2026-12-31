@@ -47,6 +47,15 @@ internal class TunnelSettingsStore(context: Context) {
         )
     }
 
+    fun privacyBackup() = PrivacySetup.original(preferences)
+
+    fun configurePrivacy() = PrivacySetup.configure(preferences,
+        PrivacySetup.current(read(), lanProxy().enabled))
+
+    fun restorePrivacy() = PrivacySetup.restore(preferences)
+
+    fun clearPrivacyBackup() { preferences.edit().remove(PrivacySetup.BACKUP).apply() }
+
     fun setAutomatic(automatic: Boolean) {
         preferences.edit().putBoolean("autoBalance", automatic).apply()
     }

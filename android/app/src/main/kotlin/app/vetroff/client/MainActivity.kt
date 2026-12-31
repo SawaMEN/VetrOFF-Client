@@ -73,8 +73,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var tunnelStore: TunnelSettingsStore
     private val display by lazy { getSharedPreferences("display", MODE_PRIVATE) }
     private val diagnosticHistory by lazy { getSharedPreferences("diagnostic-history", MODE_PRIVATE) }
-    private val worker = Executors.newSingleThreadExecutor()
-    private val internetWorker = Executors.newSingleThreadExecutor()
+    private val subscriptionWorker = Executors.newFixedThreadPool(2)
+    private val backgroundWorker = Executors.newFixedThreadPool(3)
+    private val speedWorker = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
 
     private var startupSplash: StartupSplash? = null
@@ -141,7 +142,8 @@ class MainActivity : ComponentActivity() {
             runDoc({ ProfileBackup.decode(ProfileDocument.readText(contentResolver, it, ProfileBackup.MAX_BYTES)) }) { r ->
                 val restored = r.getOrNull()
                 if (restored == null) toast(tr("Некорректный файл копии.", "Invalid backup file."))
-                else if (uiState.editable) updateProfiles { restored }
+                else if (uiState.editable && uiState.refreshingSubscriptions.isEmpty()) updateProfiles { restored }
+                else toast(tr("Список профилей занят. Повторите восстановление позже.", "The profile list is busy. Try restoring it later."))
             }
         }
     }
@@ -166,7 +168,7 @@ class MainActivity : ComponentActivity() {
             runDoc({ AppRoutingBackup.decode(ProfileDocument.readText(contentResolver, it, AppRoutingBackup.MAX_BYTES)) }) { r ->
                 val routing = r.getOrNull()
                 if (routing == null) toast(tr("Некорректный файл правил.", "Invalid routing file."))
-                else if (uiState.editable) saveAppRouting(routing, tr("Правила приложений восстановлены.", "App routing restored."))
+                else if (!uiState.busy) saveAppRouting(routing, tr("Правила приложений восстановлены.", "App routing restored."))
             }
         }
     }
@@ -302,8 +304,9 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         startupSplash?.remove()
         if (probeDelegate.isInitialized()) serverProbes.close()
-        internetWorker.shutdownNow()
-        worker.shutdownNow()
+        backgroundWorker.shutdownNow()
+        speedWorker.shutdownNow()
+        subscriptionWorker.shutdownNow()
         super.onDestroy()
     }
 
@@ -330,11 +333,17 @@ class MainActivity : ComponentActivity() {
         val pState = profiles.read()
         if (probeDelegate.isInitialized() || TunnelClient.readySession != null) syncProbes(serverProbes, pState)
         val logs = frozenLog ?: TunnelClient.logs(this)
+        val probes = if (probeDelegate.isInitialized()) serverProbes.queue else null
         uiState = uiState.copy(
             versionName = info?.versionName ?: "1.0.0",
             versionCode = info?.longVersionCode ?: 40L,
             profiles = pState,
-            probeResults = if (probeDelegate.isInitialized()) serverProbes.results.toMap() else emptyMap(),
+            probeResults = probes?.results.orEmpty(),
+            individualProbes = probes?.individual.orEmpty(),
+            testingBatch = probes?.testingBatch == true,
+            choosingFastest = probes?.choosingFastest == true,
+            probeCompleted = probes?.completed ?: 0,
+            probeTotal = probes?.total ?: 0,
             route = TunnelClient.route,
             checks = if (inspectionSession == TunnelClient.readySession) uiState.checks else ConnectionChecks(),
             rateHistory = TunnelClient.rateHistory,
@@ -358,6 +367,10 @@ class MainActivity : ComponentActivity() {
             releaseChannel = ReleaseChannel.entries.firstOrNull { it.name == display.getString("releaseChannel", null) } ?: ReleaseChannel.STABLE,
             tunnelSettings = tunnelStore.read(),
             appRouting = profiles.appRouting(),
+            privacyBackup = tunnelStore.privacyBackup(),
+            privacyPending = TunnelClient.readySession?.let {
+                display.getString("privacyPending", null) == "${it.process}/${it.revision}"
+            } == true,
             excludedRoutes = tunnelStore.excludedRoutes(),
             trafficFilters = tunnelStore.trafficFilters(),
             lanConfig = tunnelStore.lanProxy(),
@@ -374,7 +387,7 @@ class MainActivity : ComponentActivity() {
             bundledCores = uiState.bundledCores.ifEmpty { AppUpdates.bundledCores(this) },
             licenses = uiState.licenses.ifEmpty { AppUpdates.licenses(this) },
         )
-        if (screenStarted && TunnelClient.readySession != null && !uiState.busy && uiState.checks.running == null) {
+        if (screenStarted && TunnelClient.readySession != null && !uiState.busy && uiState.checks.running.none { it != Inspection.EXIT }) {
             serverProbes.refreshIfDue()
         }
     }
@@ -382,10 +395,12 @@ class MainActivity : ComponentActivity() {
     private fun publishProbeState() {
         if (!probeDelegate.isInitialized()) return
         uiState = uiState.copy(
-            probeResults = serverProbes.results.toMap(),
-            probing = serverProbes.manualTestRunning,
-            probeCompleted = serverProbes.completed,
-            probeTotal = serverProbes.total,
+            probeResults = serverProbes.queue.results,
+            individualProbes = serverProbes.queue.individual,
+            testingBatch = serverProbes.queue.testingBatch,
+            choosingFastest = serverProbes.queue.choosingFastest,
+            probeCompleted = serverProbes.queue.completed,
+            probeTotal = serverProbes.queue.total,
         )
     }
 
@@ -423,7 +438,8 @@ class MainActivity : ComponentActivity() {
         override fun setVisibleServers(profiles: List<Profile>) {
             serverProbes.visibleServers = profiles
         }
-        override fun cancelProbes() = this@MainActivity.cancelProbes()
+        override fun cancelProbes() = serverProbes.queue.cancelBatch()
+        override fun cancelProbe(profile: Profile) = serverProbes.queue.cancelTest(profile)
         override fun chooseFastestServer(candidates: List<Profile>) = this@MainActivity.chooseFastestServer(candidates)
         override fun setServerOrder(order: ServerOrder) = this@MainActivity.setServerOrder(order)
         override fun setThemeMode(mode: ThemeMode) = this@MainActivity.setThemeMode(mode)
@@ -451,6 +467,7 @@ class MainActivity : ComponentActivity() {
         override fun saveLanConfig(config: LanProxyConfig) = this@MainActivity.saveLanConfig(config)
         override fun refreshLanIp() = this@MainActivity.refreshLanIp()
         override fun saveChain(selection: ChainSelection) = this@MainActivity.saveChain(selection)
+        override fun updatePrivacy(restore: Boolean) = this@MainActivity.updatePrivacy(restore)
         override fun openAndroidVpnSettings() = this@MainActivity.openAndroidVpnSettings()
         override fun exportProfilesBackup() = this@MainActivity.exportProfilesBackup()
         override fun restoreProfilesBackup() = this@MainActivity.restoreProfilesBackup()
@@ -509,6 +526,7 @@ class MainActivity : ComponentActivity() {
 
     private fun selectProfile(profile: Profile, automatic: Boolean = false) {
         if (uiState.busy) return
+        if (probeDelegate.isInitialized()) serverProbes.queue.cancelSelection()
         TunnelClient.refresh(this)
         if (if (automatic) uiState.isAutomaticGroup(profile) else uiState.isSelected(profile)) return
         val choice = ConnectionChoice(profile, automatic)
@@ -701,51 +719,47 @@ class MainActivity : ComponentActivity() {
     private fun refreshSubscription(subscription: Subscription) = refreshInternal(subscription, allowNew = false)
 
     private fun refreshAllSubscriptions() {
-        val subs = profiles.read().subscriptions
-        if (subs.isEmpty() || uiState.loadingSubscription) return
-        uiState = uiState.copy(loadingSubscription = true)
-        worker.execute {
-            var count = 0
-            for (sub in subs) {
-                val res = runCatching { SubscriptionImport.fetch(sub.url) }.getOrNull()
-                val time = System.currentTimeMillis()
-                runCatching {
-                    profiles.update { it.refreshSubscription(sub, res?.profiles, time, TunnelClient.activeProfileId, usage = res?.usage) }
+        val pending = profiles.read().subscriptions.filterNot { it.id in uiState.refreshingSubscriptions }
+        var finished = 0
+        var succeeded = 0
+        for (sub in pending) {
+            refreshInternal(sub, allowNew = false) { ok ->
+                if (ok) succeeded++
+                if (++finished == pending.size) {
+                    toast(tr("Обновлено подписок · $succeeded из $finished", "Updated $succeeded of $finished subscriptions"))
                 }
-                if (res != null) count++
-            }
-            runOnUiThread {
-                if (isDestroyed || isFinishing) return@runOnUiThread
-                uiState = uiState.copy(loadingSubscription = false)
-                SubscriptionUpdates.reconcile(this)
-                toast(tr("Обновлено подписок: $count из ${subs.size}", "Updated $count of ${subs.size} subscriptions"))
-                syncState()
             }
         }
     }
 
-    private fun refreshInternal(subscription: Subscription, allowNew: Boolean) {
-        if (uiState.loadingSubscription) return
-        val current = profiles.read().subscriptions.firstOrNull { it.id == subscription.id }
-        if (current == null && !allowNew) return
+    private fun refreshInternal(subscription: Subscription, allowNew: Boolean, done: ((Boolean) -> Unit)? = null) {
+        val id = subscription.id
+        val current = profiles.read().subscriptions.firstOrNull { it.id == id }
+        if (id in uiState.refreshingSubscriptions || (current == null && !allowNew)) {
+            done?.invoke(false)
+            return
+        }
         val requested = current ?: subscription
-        uiState = uiState.copy(loadingSubscription = true)
-        worker.execute {
+        uiState = uiState.copy(refreshingSubscriptions = uiState.refreshingSubscriptions + id)
+        subscriptionWorker.execute {
             val result = runCatching { SubscriptionImport.fetch(requested.url) }.getOrNull()
             val time = System.currentTimeMillis()
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread
-                uiState = uiState.copy(loadingSubscription = false)
+                uiState = uiState.copy(refreshingSubscriptions = uiState.refreshingSubscriptions - id)
+                // Apply on the owner thread to the latest list, retaining concurrent edits and selection.
                 val changed = runCatching {
-                    profiles.update {
-                        it.refreshSubscription(requested, result?.profiles, time, TunnelClient.activeProfileId,
+                    profiles.update { state ->
+                        val latest = state.subscriptions.firstOrNull { it.id == id }
+                        if (latest != null && (latest.url != requested.url || latest.lastAttemptMillis != requested.lastAttemptMillis)) state
+                        else state.refreshSubscription(latest ?: requested, result?.profiles, time, TunnelClient.activeProfileId,
                             allowNew = allowNew && current == null, usage = result?.usage)
                     }
                 }.getOrDefault(false)
                 SubscriptionUpdates.reconcile(this)
-                toast(when {
+                if (done != null) done(result != null && changed) else toast(when {
                     result == null -> tr("Не удалось загрузить подписку.", "Failed to refresh subscription.")
-                    changed -> tr("Загружено профилей: ${result.profiles.size}", "Loaded profiles: ${result.profiles.size}")
+                    changed -> tr("Загружено профилей · ${result.profiles.size}", "Loaded profiles · ${result.profiles.size}")
                     else -> tr("Обновлено.", "Updated.")
                 })
                 syncState()
@@ -792,33 +806,22 @@ class MainActivity : ComponentActivity() {
 
     private fun testServer(profile: Profile) {
         val scope = if (TunnelClient.readySession != null && profile.id == TunnelClient.activeProfileId) Scope.ACTIVE else Scope.PROFILE
-        serverProbes.start(listOf(profile)) { result ->
+        serverProbes.queue.test(profile) { result ->
             when (result) {
                 is ServerProbeResult.Success -> recordCheck(profile.protocol, scope, Outcome.SUCCESS, result.millis)
                 ServerProbeResult.Failed -> recordCheck(profile.protocol, scope, Outcome.FAILED)
                 ServerProbeResult.Running -> Unit
             }
         }
-        publishProbeState()
     }
 
-    private fun testServers(profiles: List<Profile>) {
-        serverProbes.start(profiles)
-        publishProbeState()
-    }
-
-    private fun cancelProbes() {
-        serverProbes.cancel()
-        publishProbeState()
-    }
+    private fun testServers(profiles: List<Profile>) = serverProbes.queue.batch(profiles)
 
     private fun chooseFastestServer(candidates: List<Profile>) {
-        serverProbes.chooseFastest(candidates) { best ->
-            publishProbeState()
+        serverProbes.queue.batch(candidates) { best ->
             if (best == null) toast(tr("Нет серверов с успешным тестом.", "No servers passed the probe."))
             else selectProfile(best)
         }
-        publishProbeState()
     }
 
     private fun setServerOrder(order: ServerOrder) {
@@ -868,26 +871,48 @@ class MainActivity : ComponentActivity() {
         syncState()
     }
 
-    private fun saveTunnelSettings(settings: TunnelSettings) {
-        if (!uiState.editable) return
-        tunnelStore.save(settings)
+    private fun updatePrivacy(restore: Boolean) {
+        TunnelClient.refresh(this)
+        if (!uiState.canConfigure || TunnelClient.status.isActive) {
+            syncState()
+            return
+        }
+        if (restore) {
+            if (!tunnelStore.restorePrivacy()) return
+        } else tunnelStore.configurePrivacy()
         syncState()
+    }
+
+    private fun privacyChanged() {
+        TunnelClient.readySession?.let {
+            display.edit().putString("privacyPending", "${it.process}/${it.revision}").apply()
+        }
+        syncState()
+    }
+
+    private fun saveTunnelSettings(settings: TunnelSettings) {
+        if (uiState.busy) return
+        tunnelStore.save(settings)
+        privacyChanged()
     }
 
     private fun saveAppRouting(routing: AppRouting, toastMessage: String?) {
+        if (uiState.busy) return
         profiles.setAppRouting(routing)
         toastMessage?.let(::toast)
-        syncState()
+        privacyChanged()
     }
 
     private fun saveExcludedRoutes(ranges: List<IpRange>) {
+        if (uiState.busy) return
         tunnelStore.saveExcludedRoutes(ranges)
-        syncState()
+        privacyChanged()
     }
 
     private fun saveTrafficFilters(filters: TrafficFilterState) {
+        if (uiState.busy) return
         tunnelStore.saveTrafficFilters(filters)
-        syncState()
+        privacyChanged()
     }
 
     private fun saveLanConfig(config: LanProxyConfig) {
@@ -934,11 +959,11 @@ class MainActivity : ComponentActivity() {
 
     private fun inspect(kind: Inspection) {
         val session = TunnelClient.readySession ?: return
-        if (uiState.checks.running != null || uiState.busy || uiState.probing) return
-        serverProbes.pause()
+        if (kind in uiState.checks.running || uiState.busy) return
         inspectionSession = session
         uiState = uiState.copy(checks = uiState.checks.start(kind))
-        internetWorker.execute {
+        val executor = if (kind == Inspection.EXIT) backgroundWorker else speedWorker
+        executor.execute {
             val result = TunnelClient.inspect(applicationContext, session, kind)
             runOnUiThread {
                 if (isDestroyed || isFinishing || inspectionSession != session) return@runOnUiThread
@@ -1000,7 +1025,7 @@ class MainActivity : ComponentActivity() {
         val installed = uiState.versionName
         val channel = uiState.releaseChannel
         uiState = uiState.copy(checkingUpdate = true, updateResult = null)
-        internetWorker.execute {
+        backgroundWorker.execute {
             val result = AppUpdates.check(installed, channel)
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread
@@ -1067,6 +1092,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyImportedSettings(decoded: AppSettingsSnapshot) {
+        tunnelStore.clearPrivacyBackup()
         tunnelStore.save(TunnelSettings(decoded.mtu, decoded.dns4, decoded.dns6, decoded.autoRecover, decoded.ipv6, decoded.vetroffTcpOnly, decoded.autoBalance))
         tunnelStore.saveExcludedRoutes(RouteExclusions.parse(decoded.excludedRoutes.joinToString("\n")))
         tunnelStore.saveTrafficFilters(TrafficFilterState(decoded.blockAds, decoded.blockTelemetry, decoded.blockMalware, decoded.dnsCustomRules))
@@ -1087,7 +1113,7 @@ class MainActivity : ComponentActivity() {
     private fun <T> runDoc(op: () -> T, done: (Result<T>) -> Unit) {
         if (uiState.readingDocument) return
         uiState = uiState.copy(readingDocument = true)
-        worker.execute {
+        backgroundWorker.execute {
             val result = runCatching(op)
             runOnUiThread {
                 if (isDestroyed || isFinishing) return@runOnUiThread

@@ -3,6 +3,7 @@ package app.vetroff.client.core
 fun main() {
     connectionInfoRegression()
     foregroundPingRegression()
+    probeQueueRegression()
     networkAuditRegression()
     val first = TrafficCounters(1000, 2000, 1000)
     val next = TrafficCounters(1500, 3000, 1500)

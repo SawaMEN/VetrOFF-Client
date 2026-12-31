@@ -422,7 +422,7 @@ internal fun TunnelSettingsScreen(
                             if (v != settings.mtu) actions.saveTunnelSettings(settings.copy(mtu = v))
                         },
                         valueRange = 1280f..1500f,
-                        enabled = state.editable,
+                        enabled = !state.busy,
                     )
                     Text(
                         if (ru) "Диапазон 1280–1500. По умолчанию 1500." else "Range 1280–1500. Default 1500.",
@@ -441,7 +441,7 @@ internal fun TunnelSettingsScreen(
                         else (if (ru) "Только IPv4 (блокировка IPv6 для VPN-приложений)" else "IPv4-only (blocks IPv6 for VPN apps)"),
                         icon = R.drawable.native_inbound_tun,
                         checked = settings.ipv6 || isVetroff,
-                        enabled = state.editable && !isVetroff,
+                        enabled = !state.busy && !isVetroff,
                     ) { actions.saveTunnelSettings(settings.copy(ipv6 = it)) }
 
                     HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -452,7 +452,7 @@ internal fun TunnelSettingsScreen(
                         else "Up to 4 retries after core failure or network return",
                         icon = R.drawable.native_refresh,
                         checked = settings.autoRecover || settings.autoBalance,
-                        enabled = state.editable && !settings.autoBalance,
+                        enabled = !state.busy && !settings.autoBalance,
                     ) { actions.saveTunnelSettings(settings.copy(autoRecover = it)) }
 
                     HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -463,19 +463,12 @@ internal fun TunnelSettingsScreen(
                         else "Disable UDP transport in VetroffProxy when UDP is blocked",
                         icon = R.drawable.settings_layers,
                         checked = settings.vetroffTcpOnly,
-                        enabled = state.editable,
+                        enabled = !state.busy,
                     ) { actions.saveTunnelSettings(settings.copy(vetroffTcpOnly = it)) }
                 }
             }
 
-            if (!state.editable) {
-                Text(
-                    if (ru) "Остановите VPN, чтобы изменить параметры туннеля." else "Disconnect VPN to edit tunnel settings.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
-            }
+            PrivacyPending(state, actions, ru)
         }
     }
 }
@@ -510,6 +503,7 @@ internal fun DnsSettingsScreen(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            PrivacyPending(state, actions, ru)
             if (state.profiles.selected?.protocol == Protocol.NAIVE) {
                 NativeSurface(Modifier.fillMaxWidth()) {
                     Text(
@@ -528,7 +522,7 @@ internal fun DnsSettingsScreen(
                         for ((label, v4, v6) in presets) {
                             FilterChip(
                                 selected = dns4 == v4 && dns6 == v6,
-                                enabled = state.editable,
+                                enabled = !state.busy,
                                 onClick = {
                                     dns4 = v4; dns6 = v6; err = null
                                     actions.saveTunnelSettings(settings.copy(dns4 = v4, dns6 = v6))
@@ -546,7 +540,7 @@ internal fun DnsSettingsScreen(
                         onValueChange = { dns4 = it; err = null },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("DNS IPv4") },
-                        enabled = state.editable,
+                        enabled = !state.busy,
                         singleLine = true,
                     )
                     OutlinedTextField(
@@ -554,7 +548,7 @@ internal fun DnsSettingsScreen(
                         onValueChange = { dns6 = it; err = null },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("DNS IPv6") },
-                        enabled = state.editable && (settings.ipv6 || state.profiles.selected?.protocol == Protocol.VETROFF),
+                        enabled = !state.busy && (settings.ipv6 || state.profiles.selected?.protocol == Protocol.VETROFF),
                         singleLine = true,
                     )
                     err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -569,7 +563,7 @@ internal fun DnsSettingsScreen(
                                 actions.toast(if (ru) "DNS сохранён" else "DNS saved")
                             }
                         },
-                        enabled = state.editable,
+                        enabled = !state.busy,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(if (ru) "Сохранить DNS" else "Save DNS") }
                 }

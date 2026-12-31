@@ -53,7 +53,7 @@ private fun ExitInfo.location(ru: Boolean): String {
 internal fun ConnectionLink(state: VetroffUiState, ru: Boolean, onClick: () -> Unit) {
     val exit = state.checks.exit
     val summary = when {
-        state.checks.running != null -> if (ru) "Выполняется проверка…" else "Checking…"
+        state.checks.running.isNotEmpty() -> if (ru) "Выполняется проверка…" else "Checking…"
         exit != null -> exit.location(ru).ifBlank { exit.maskedIp }
         else -> if (ru) "Маршрут, IP выхода и тест скорости" else "Route, exit IP and speed test"
     }
@@ -81,7 +81,7 @@ internal fun ConnectionSheet(
     val profile = state.activeOrSelectedProfile
     val route = state.route
     val probe = profile?.let { state.probeResults[it] }
-    val available = !state.busy && !state.probing && state.checks.running == null
+    val available = !state.busy
     NativeModalSheet(onDismissRequest = onDismiss, sheetMaxWidth = 540.dp) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 20.dp),
@@ -109,7 +109,7 @@ internal fun ConnectionSheet(
                 NativeOutlinedButton(
                     onClick = { profile?.let(actions::testServer) },
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = available && profile != null,
+                    enabled = available && profile != null && probe != ServerProbeResult.Running,
                 ) { Text(if (ru) "Проверить задержку" else "Test latency") }
             }
             ExitSection(state.checks, actions, available, ru)
@@ -152,7 +152,7 @@ internal fun ConnectionSheet(
 @Composable
 private fun ExitSection(checks: ConnectionChecks, actions: VetroffActions, available: Boolean, ru: Boolean) {
     val exit = checks.exit
-    var reveal by remember(exit, checks.running == Inspection.EXIT) { mutableStateOf(false) }
+    var reveal by remember(exit, Inspection.EXIT in checks.running) { mutableStateOf(false) }
     Section(if (ru) "IP выхода" else "Exit IP") {
         if (exit != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -170,10 +170,10 @@ private fun ExitSection(checks: ConnectionChecks, actions: VetroffActions, avail
         }
         Note(if (ru) "Запрос к Cloudflare через активный VPN. Местоположение определяется приблизительно по IP."
             else "Queries Cloudflare through the active VPN. IP-based location is approximate.")
-        if (checks.failed == Inspection.EXIT) ErrorNote(ru)
-        NativeButton(onClick = { actions.inspect(Inspection.EXIT) }, modifier = Modifier.fillMaxWidth(), enabled = available) {
+        if (Inspection.EXIT in checks.failed) ErrorNote(ru)
+        NativeButton(onClick = { actions.inspect(Inspection.EXIT) }, modifier = Modifier.fillMaxWidth(), enabled = available && Inspection.EXIT !in checks.running) {
             Text(when {
-                checks.running == Inspection.EXIT -> if (ru) "Запрашиваем IP…" else "Checking IP…"
+                Inspection.EXIT in checks.running -> if (ru) "Запрашиваем IP…" else "Checking IP…"
                 exit != null -> if (ru) "Обновить IP" else "Refresh IP"
                 else -> if (ru) "Проверить IP выхода" else "Check exit IP"
             })
@@ -194,18 +194,19 @@ private fun SpeedSection(checks: ConnectionChecks, actions: VetroffActions, avai
                 Column(Modifier.weight(1f)) {
                     Text(label, style = MaterialTheme.typography.labelLarge)
                     val value = when {
-                        checks.running == kind -> if (ru) "Измеряем…" else "Testing…"
+                        checks.queued(kind) -> if (ru) "В очереди" else "Queued"
+                        kind in checks.running -> if (ru) "Измеряем…" else "Testing…"
                         rate != null -> String.format(Locale.getDefault(), "%.2f", rate * 8.0 / 1_000_000) +
                             (if (ru) " Мбит/с" else " Mbps")
                         else -> "—"
                     }
                     Text(value, style = MaterialTheme.typography.titleMedium)
                 }
-                NativeOutlinedButton(onClick = { actions.inspect(kind) }, enabled = available) {
+                NativeOutlinedButton(onClick = { actions.inspect(kind) }, enabled = available && kind !in checks.running) {
                     Text(if (ru) "Старт" else "Start")
                 }
             }
-            if (checks.failed == kind) ErrorNote(ru)
+            if (kind in checks.failed) ErrorNote(ru)
         }
     }
 }
