@@ -1,8 +1,11 @@
 package app.vetroff.client.ui
 
 import android.content.Context
-import android.os.SystemClock
-import app.vetroff.client.ActiveInternetResult
+import app.vetroff.client.PrivacySetup
+import app.vetroff.client.RouteSnapshot
+import app.vetroff.client.core.ConnectionChecks
+import app.vetroff.client.core.Inspection
+import app.vetroff.client.core.RatePoint
 import app.vetroff.client.AppLanguage
 import app.vetroff.client.AppLocale
 import app.vetroff.client.AppRouting
@@ -79,16 +82,7 @@ internal data class ShareTarget(
     val isSubscription: Boolean = false,
 )
 
-internal enum class DiagnosticOutcome { PASSED, FAILED, SKIPPED }
-
-internal data class DiagnosticCheckItem(
-    val id: String,
-    val titleRu: String,
-    val titleEn: String,
-    val detailRu: String,
-    val detailEn: String,
-    val outcome: DiagnosticOutcome,
-)
+internal data class ConnectionChoice(val profile: Profile, val automatic: Boolean)
 
 internal data class VetroffUiState(
     val versionName: String = "1.1.0",
@@ -96,7 +90,7 @@ internal data class VetroffUiState(
     val profiles: Profiles = Profiles(),
     val status: ConnectionStatus = ConnectionStatus.IDLE,
     val launching: Boolean = false,
-    val pendingServerSwitch: String? = null,
+    val pendingServerSwitch: ConnectionChoice? = null,
     val activeProfileId: String? = null,
     val traffic: TrafficSample? = null,
     val connectedSinceElapsed: Long = 0L,
@@ -106,24 +100,21 @@ internal data class VetroffUiState(
     val vetroffStatusJson: String? = null,
     val lanActive: Boolean = false,
     val chainSummary: String? = null,
-    val loadingSubscription: Boolean = false,
-    val refreshTargetId: String? = null,
-    val refreshPhase: RefreshPhase? = null,
+    val refreshingSubscriptions: Set<String> = emptySet(),
     val readingDocument: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val accent: AccentChoice = AccentChoice.TEAL,
     val language: AppLanguage = AppLanguage.SYSTEM,
     val reduceMotion: Boolean = false,
     val haptics: Boolean = true,
-    val smartSelection: Boolean = false,
-    val signalStyle: Boolean = false,
     val dynamicNotification: Boolean = true,
+    val notificationsEnabled: Boolean = true,
     val subscriptionsAutoUpdate: Boolean = true,
     val releaseChannel: ReleaseChannel = ReleaseChannel.STABLE,
-    val privacyConfigured: Boolean = false,
-    val privacyCanRestore: Boolean = false,
     val tunnelSettings: TunnelSettings = TunnelSettings.DEFAULT,
     val appRouting: AppRouting = AppRouting(app.vetroff.client.AppRoutingMode.ALL, emptySet(), emptySet()),
+    val privacyBackup: PrivacySetup? = null,
+    val privacyPending: Boolean = false,
     val excludedRoutes: List<IpRange> = emptyList(),
     val trafficFilters: TrafficFilterState = TrafficFilterState(),
     val lanConfig: LanProxyConfig = LanProxyConfig(),
@@ -131,18 +122,18 @@ internal data class VetroffUiState(
     val chain: ChainSelection = ChainSelection(),
     val serverOrder: ServerOrder = ServerOrder.DEFAULT,
     val probeResults: Map<Profile, ServerProbeResult> = emptyMap(),
-    val probing: Boolean = false,
+    val individualProbes: Set<Profile> = emptySet(),
+    val testingBatch: Boolean = false,
+    val choosingFastest: Boolean = false,
     val probeCompleted: Int = 0,
     val probeTotal: Int = 0,
-    val internetResult: ActiveInternetResult? = null,
-    val checkingInternet: Boolean = false,
-    val diagnosticBusy: Boolean = false,
-    val diagnosticChecks: List<DiagnosticCheckItem> = emptyList(),
-    val diagnosticReport: String = "",
-    val speedTestBusy: Boolean = false,
-    val speedTestMbps: String? = null,
-    val speedTestFailed: Boolean = false,
+    val route: RouteSnapshot? = null,
+    val checks: ConnectionChecks = ConnectionChecks(),
+    val rateHistory: List<RatePoint> = emptyList(),
     val networkStatusText: String = "",
+    val session: app.vetroff.client.TunnelClient.Session? = null,
+    val access: app.vetroff.client.AccessReport = app.vetroff.client.AccessReport(),
+    val networkHandle: Long? = null,
     val checkHistory: List<ConnectionCheckHistory.Entry> = emptyList(),
     val logs: List<TunnelLog.Entry> = emptyList(),
     val logsPaused: Boolean = false,
@@ -152,19 +143,24 @@ internal data class VetroffUiState(
     val licenses: List<String> = emptyList(),
     val importPreview: ImportPreviewState? = null,
     val shareTarget: ShareTarget? = null,
-    val pendingReconnectProfile: Profile? = null,
+    val pendingReconnect: ConnectionChoice? = null,
 ) {
     val busy: Boolean get() = launching || status.isBusy || pendingServerSwitch != null
-    val editable: Boolean get() = !busy && !status.isActive && !loadingSubscription && !readingDocument
+    val canConfigure: Boolean get() = !busy && !status.isActive
+    val editable: Boolean get() = canConfigure && !readingDocument
+    val canRefreshSubscriptions get() = profiles.subscriptions.any { it.id !in refreshingSubscriptions }
     val activeOrSelectedProfile: Profile?
         get() = profiles.entries.firstOrNull { it.id == activeProfileId } ?: profiles.selected
+    val automatic: Boolean get() = route?.auto ?: tunnelSettings.autoBalance
+    fun isSelected(profile: Profile) = !automatic && profile.id == (activeProfileId ?: profiles.selectedId)
+    fun isAutomaticGroup(profile: Profile) = automatic && activeOrSelectedProfile?.subscription == profile.subscription
 }
 
 internal interface VetroffActions {
     fun toggleConnection()
     fun reconnectActive()
-    fun selectProfile(profile: Profile)
-    fun confirmReconnectSwitch(profile: Profile)
+    fun selectProfile(profile: Profile, automatic: Boolean = false)
+    fun confirmReconnectSwitch()
     fun dismissReconnectSwitch()
     fun saveManualProfile(existing: Profile?, name: String, protocol: Protocol, link: String)
     fun deleteProfile(profile: Profile)
@@ -207,7 +203,7 @@ internal interface VetroffActions {
     fun importRawText(raw: String)
     fun confirmImportPreview()
     fun dismissImportPreview()
-    fun addSubscription(name: String, url: String, autoRefresh: Boolean = true, interval: SubscriptionInterval = SubscriptionInterval.SIX_HOURS)
+    fun addSubscription(name: String, url: String, autoRefresh: Boolean, interval: SubscriptionInterval)
     fun refreshSubscription(subscription: Subscription)
     fun refreshAllSubscriptions()
     fun toggleSubscriptionAutoRefresh(subscription: Subscription)
@@ -220,21 +216,20 @@ internal interface VetroffActions {
     fun exportConfigurationToFile(target: ShareTarget)
     fun testServer(profile: Profile)
     fun testServers(profiles: List<Profile>)
+    fun setVisibleServers(profiles: List<Profile>)
     fun cancelProbes()
+    fun cancelProbe(profile: Profile)
     fun chooseFastestServer(candidates: List<Profile>)
     fun setServerOrder(order: ServerOrder)
-    fun setSignalStyle(enabled: Boolean)
-    fun setSmartSelection(enabled: Boolean)
     fun setThemeMode(mode: ThemeMode)
     fun setAccent(accent: AccentChoice)
     fun setLanguage(language: AppLanguage)
     fun setReduceMotion(enabled: Boolean)
     fun setHaptics(enabled: Boolean)
     fun setDynamicNotification(enabled: Boolean)
+    fun openNotificationSettings()
     fun setSubscriptionsAutoUpdate(enabled: Boolean)
     fun setReleaseChannel(channel: ReleaseChannel)
-    fun configurePrivacyPreset()
-    fun restorePrivacyPreset()
     fun saveTunnelSettings(settings: TunnelSettings)
     fun saveAppRouting(routing: AppRouting, toastMessage: String? = null)
     fun saveExcludedRoutes(ranges: List<IpRange>)
@@ -242,30 +237,26 @@ internal interface VetroffActions {
     fun saveLanConfig(config: LanProxyConfig)
     fun refreshLanIp()
     fun saveChain(selection: ChainSelection)
+    fun updatePrivacy(restore: Boolean)
     fun openAndroidVpnSettings()
-    fun openNotificationSettings()
-    fun openBatterySettings()
     fun exportProfilesBackup()
     fun restoreProfilesBackup()
     fun exportAppRoutingBackup()
     fun restoreAppRoutingBackup()
     fun exportSettingsBackup(includeSecrets: Boolean)
-    fun exportSettingsToClipboard(includeSecrets: Boolean)
     fun importSettingsBackup()
+    fun exportSettingsToClipboard(includeSecrets: Boolean)
     fun importSettingsFromClipboard()
+    fun openBatterySettings()
     fun resetAllSettings()
-    fun checkActiveInternet()
-    fun runFullDiagnostics()
-    fun runSpeedTest()
-    fun cancelSpeedTest()
+    fun inspect(kind: Inspection)
     fun clearCheckHistory()
-    fun shareDiagnosticReport(customReport: String? = null)
+    fun shareDiagnosticReport()
     fun toggleLogsPaused()
     fun clearLogs()
     fun shareLogs(text: String)
     fun exportLogs(text: String)
     fun checkForUpdates()
-    fun copyAppInfo()
     fun openUrl(url: String)
     fun readLicense(name: String): String?
     fun toast(message: String)
@@ -281,24 +272,6 @@ internal fun formatBytes(bytes: Long, ru: Boolean): String {
     }
     val num = if (idx == 0) bytes.toString() else String.format(Locale.getDefault(), "%.1f", current)
     return "$num ${units[idx]}"
-}
-
-internal fun formatBytesSplit(bytes: Long, ru: Boolean): Pair<String, String> {
-    var current = bytes.toDouble().coerceAtLeast(0.0)
-    val units = if (ru) listOf("Б", "КБ", "МБ", "ГБ", "ТБ") else listOf("B", "KB", "MB", "GB", "TB")
-    var idx = 0
-    while (current >= 1024.0 && idx < units.lastIndex) {
-        current /= 1024.0
-        idx++
-    }
-    val num = if (idx == 0) bytes.toString() else String.format(Locale.getDefault(), "%.1f", current)
-    return num to units[idx]
-}
-
-internal fun formatUptime(connectedSinceElapsed: Long): String? {
-    if (connectedSinceElapsed <= 0L) return null
-    val sec = ((SystemClock.elapsedRealtime() - connectedSinceElapsed) / 1000L).coerceAtLeast(0L)
-    return String.format(Locale.ROOT, "%02d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60)
 }
 
 internal fun tr(context: Context, ru: String, en: String): String = AppLocale.tr(context, ru, en)

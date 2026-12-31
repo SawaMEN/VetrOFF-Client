@@ -5,6 +5,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -34,60 +35,9 @@ object ServerLatency {
         if (input.readByte() != 1 || input.readByte() != 0) throw IOException("SOCKS auth failed")
     }
 
-    /** Measures the first successful HTTPS response via an authenticated SOCKS listener. */
+    /** Median time to a verified 204 over TLS, excluding SOCKS setup, TLS handshakes and close. */
     fun measure(port: Int, username: String, password: String): Long =
         firstAvailable { measureEndpoint(port, username, password, it) }
-
-    /** Measures actual download throughput (Mbps) through an authenticated SOCKS5 listener (up to 5 MB / 15 s). */
-    fun measureDownloadMbps(port: Int, username: String, password: String): Double {
-        val host = "speed.cloudflare.com"
-        val path = "/__down?bytes=5242880"
-        var totalBytes = 0L
-        var elapsedNanos = 0L
-        Socket().use { socket ->
-            val timeout = deadlines.schedule({ try { socket.close() } catch (_: Exception) {} }, 15, TimeUnit.SECONDS)
-            try {
-                socket.soTimeout = 10_000
-                socket.connect(InetSocketAddress(ProxyConfig.HOST, port), 1500)
-                authenticate(socket, username, password)
-                connect(socket, host, 443)
-                val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-                (factory.createSocket(socket, host, 443, true) as SSLSocket).use { tls ->
-                    tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
-                    tls.startHandshake()
-                    tls.outputStream.write(
-                        ("GET $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: VetrOFF-Client\r\n" +
-                            "Accept-Encoding: identity\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII),
-                    )
-                    tls.outputStream.flush()
-                    val input = tls.inputStream.buffered(16 * 1024)
-                    val status = readStatusLine(input)
-                    if (!status.startsWith("HTTP/1.") || status.substringAfter(' ').substringBefore(' ') != "200") {
-                        throw IOException("Unexpected speed test HTTP status: $status")
-                    }
-                    // Consume HTTP response headers until blank line.
-                    while (true) {
-                        val header = readStatusLine(input)
-                        if (header.isEmpty()) break
-                    }
-                    val start = System.nanoTime()
-                    val buffer = ByteArray(16 * 1024)
-                    while (!Thread.currentThread().isInterrupted) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        totalBytes += read
-                    }
-                    elapsedNanos = System.nanoTime() - start
-                }
-            } finally {
-                timeout.cancel(false)
-            }
-        }
-        if (Thread.currentThread().isInterrupted) throw InterruptedException()
-        if (totalBytes <= 0L || elapsedNanos <= 0L) throw IOException("No speed test data received")
-        val seconds = elapsedNanos / 1_000_000_000.0
-        return (totalBytes * 8.0) / (seconds * 1_000_000.0)
-    }
 
     internal fun firstAvailable(attempt: (URI) -> Long): Long {
         var lastFailure: IOException? = null
@@ -102,35 +52,67 @@ object ServerLatency {
         throw IOException("HTTPS probe did not receive an expected response", lastFailure)
     }
 
-    private fun measureEndpoint(port: Int, username: String, password: String, endpoint: URI): Long {
+    internal fun measureEndpoint(port: Int, username: String, password: String, endpoint: URI): Long {
+        require(endpoint.scheme == "https")
         val host = endpoint.host
-        val path = endpoint.rawPath
-        val start = System.nanoTime()
-        Socket().use { socket ->
-            val timeout = deadlines.schedule({ try { socket.close() } catch (_: Exception) {} }, 7, TimeUnit.SECONDS)
-            try {
-                socket.soTimeout = 5000
-                socket.connect(InetSocketAddress(ProxyConfig.HOST, port), 1000)
-                authenticate(socket, username, password)
-                connect(socket, host, 443)
-                val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-                (factory.createSocket(socket, host, 443, true) as SSLSocket).use { tls ->
-                    tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
-                    tls.startHandshake()
-                    tls.outputStream.write(
-                        "GET $path HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII),
-                    )
-                    val line = readStatusLine(tls.inputStream.buffered())
-                    if (line.substringBefore(' ') != "HTTP/1.1" && line.substringBefore(' ') != "HTTP/1.0") {
-                        throw IOException("Unexpected HTTP protocol")
+        val targetPort = if (endpoint.port == -1) 443 else endpoint.port
+        val request = ("GET ${endpoint.rawPath} HTTP/1.1\r\nHost: $host\r\n" +
+            "Cache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n").toByteArray(Charsets.US_ASCII)
+        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(7)
+        val samples = LongArray(3)
+        var count = 0
+        while (count < samples.size) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            val remaining = deadline - System.nanoTime()
+            if (remaining <= 0) throw SocketTimeoutException()
+            Socket().use { socket ->
+                val timeout = deadlines.schedule({ runCatching { socket.close() }; Unit }, remaining, TimeUnit.NANOSECONDS)
+                try {
+                    socket.tcpNoDelay = true
+                    socket.soTimeout = 5000
+                    socket.connect(InetSocketAddress(ProxyConfig.HOST, port), 1000)
+                    authenticate(socket, username, password)
+                    connect(socket, host, targetPort)
+                    (factory.createSocket(socket, host, targetPort, true) as SSLSocket).use { tls ->
+                        tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                        tls.startHandshake()
+                        val input = tls.inputStream.buffered()
+                        val output = tls.outputStream
+                        do {
+                            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                            val start = System.nanoTime()
+                            output.write(request)
+                            output.flush()
+                            val reusable = readNoContent(input)
+                            samples[count++] = maxOf(1L, (System.nanoTime() - start) / 1_000_000L)
+                        } while (reusable && count < samples.size)
                     }
-                    if (line.substringAfter(' ').substringBefore(' ') != "204") throw IOException("Unexpected HTTP status")
+                } finally {
+                    timeout.cancel(false)
                 }
-            } finally {
-                timeout.cancel(false)
             }
         }
-        return maxOf(1, (System.nanoTime() - start) / 1_000_000)
+        samples.sort()
+        return samples[1]
+    }
+
+    /** Consume the complete response headers before reusing a bodyless HTTP/1.1 connection. */
+    private fun readNoContent(input: InputStream): Boolean {
+        val status = readLine(input)
+        val protocol = status.substringBefore(' ')
+        if ((protocol != "HTTP/1.1" && protocol != "HTTP/1.0") ||
+            status.substringAfter(' ').substringBefore(' ') != "204") throw IOException("Expected HTTP 204")
+        var reusable = protocol == "HTTP/1.1"
+        var budget = 32 * 1024
+        while (budget > 0) {
+            val header = readLine(input)
+            if (header.isEmpty()) return reusable
+            budget -= header.length + 2
+            if (header.substringBefore(':').equals("Connection", true) &&
+                header.substringAfter(':').contains("close", true)) reusable = false
+        }
+        throw IOException("Oversized HTTP response")
     }
 
     private fun connect(socket: Socket, host: String, port: Int) {
@@ -152,14 +134,14 @@ object ServerLatency {
         repeat(addressLength + 2) { input.readByte() }
     }
 
-    private fun readStatusLine(input: InputStream): String {
+    private fun readLine(input: InputStream): String {
         val line = StringBuilder()
-        repeat(256) {
+        repeat(8192) {
             val byte = input.readByte()
             if (byte == '\n'.code) return line.toString().trimEnd('\r')
             line.append(byte.toChar())
         }
-        throw IOException("Invalid HTTP status line")
+        throw IOException("Invalid HTTP response line")
     }
 
     private fun InputStream.readByte(): Int = read().also { if (it < 0) throw EOFException() }

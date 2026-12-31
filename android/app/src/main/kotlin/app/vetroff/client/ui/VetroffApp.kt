@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -68,11 +69,15 @@ internal fun VetroffApp(
     var page by rememberSaveable { mutableStateOf(initialPage) }
     var trail by rememberSaveable { mutableStateOf("") }
     var navDirection by rememberSaveable { mutableIntStateOf(0) }
+    val privacyScroll = rememberScrollState()
+    var editMode by rememberSaveable { mutableStateOf(state.appRouting.mode) }
+    var privacyExpanded by rememberSaveable { mutableStateOf("") }
     var detailsProfileId by rememberSaveable { mutableStateOf<String?>(null) }
 
     var addProfileOpen by rememberSaveable { mutableStateOf(false) }
     var profilesSheetOpen by rememberSaveable { mutableStateOf(false) }
     var serversSheetOpen by rememberSaveable { mutableStateOf(openServersInitially) }
+    var connectionOpen by rememberSaveable { mutableStateOf(false) }
     var quickSettingsOpen by rememberSaveable { mutableStateOf(false) }
 
     fun navigate(destination: String) {
@@ -129,15 +134,22 @@ internal fun VetroffApp(
                             onOpenServersSheet = { serversSheetOpen = true },
                             onOpenQuickSettings = { actions.refreshLanIp(); quickSettingsOpen = true },
                             onOpenDiagnostics = { navigate(PAGE_DIAGNOSTICS) },
+                            onOpenConnection = { connectionOpen = true },
                             onOpenAbout = { navigate(PAGE_ABOUT) },
                             onOpenChain = { navigate(PAGE_CHAIN) },
-                            onOpenProfileDetails = { p -> detailsProfileId = p.id; navigate(PAGE_PROFILE_DETAILS) },
                         )
                         PAGE_PRIVACY -> PrivacyOverviewScreen(
                             state = state,
                             actions = actions,
-                            onOpenPerApp = { navigate(PAGE_PER_APP) },
-                            onOpenRegionalApps = { navigate(PAGE_REGIONAL_APPS) },
+                            scrollState = privacyScroll,
+                            editApps = { mode -> editMode = mode; navigate(PAGE_PER_APP) },
+                            expanded = privacyExpanded.split('|').filter(String::isNotBlank).toSet(),
+                            onToggle = { name ->
+                                val next = privacyExpanded.split('|').filter(String::isNotBlank).toMutableSet()
+                                if (!next.add(name)) next.remove(name)
+                                privacyExpanded = next.joinToString("|")
+                            },
+                            navigate = ::navigate,
                         )
                         PAGE_SETTINGS -> SettingsOverviewScreen(
                             state = state,
@@ -157,16 +169,16 @@ internal fun VetroffApp(
                             actions = actions,
                             onBack = ::goBack,
                         )
-                        PAGE_PER_APP -> PerAppScreen(state, actions, ::goBack)
-                        PAGE_REGIONAL_APPS -> RegionalAppsScreen(state, actions, { navigate(PAGE_PER_APP) }, ::goBack)
+                        PAGE_PER_APP -> PerAppScreen(state, actions, ::goBack, editMode)
+                        PAGE_REGIONAL_APPS -> RegionalAppsScreen(state, actions, { editMode = state.appRouting.mode; navigate(PAGE_PER_APP) }, ::goBack)
                         PAGE_GENERAL -> GeneralSettingsScreen(state, actions, ::goBack)
                         PAGE_TUNNEL -> TunnelSettingsScreen(state, actions, ::goBack)
                         PAGE_DNS -> DnsSettingsScreen(state, actions, ::goBack)
                         PAGE_INBOUND -> InboundScreen(state, actions, { navigate(PAGE_WIFI_GUIDE) }, ::goBack)
                         PAGE_WIFI_GUIDE -> WifiGuideScreen(state, actions, ::goBack)
                         PAGE_CHAIN -> ChainScreen(state, actions, ::goBack)
-                        PAGE_DIAGNOSTICS -> DiagnosticsScreen(state, actions, { navigate(PAGE_LOGS) }, ::goBack)
-                        PAGE_LOGS -> LogsScreen(state, actions, { navigate(PAGE_DIAGNOSTICS) }, ::goBack)
+                        PAGE_DIAGNOSTICS -> DiagnosticsScreen(state, actions, { navigate(PAGE_LOGS) }, { connectionOpen = true }, ::goBack)
+                        PAGE_LOGS -> LogsScreen(state, actions, ::goBack)
                         PAGE_ABOUT -> AboutScreen(state, actions, ::goBack)
                     }
                 }
@@ -199,7 +211,7 @@ internal fun VetroffApp(
                     ) {
                         val tabs = listOf(
                             Triple(PAGE_HOME, R.drawable.native_power, if (ru) "Главная" else "Home"),
-                            Triple(PAGE_PRIVACY, R.drawable.native_shield, if (ru) "Приватность" else "Privacy"),
+                            Triple(PAGE_PRIVACY, R.drawable.native_shield, if (ru) "Скрытие VPN" else "VPN privacy"),
                             Triple(PAGE_SETTINGS, R.drawable.native_settings, if (ru) "Настройки" else "Settings"),
                         )
                         for ((dest, icon, title) in tabs) {
@@ -214,7 +226,7 @@ internal fun VetroffApp(
                                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 ),
                                 icon = { Icon(painterResource(icon), contentDescription = title, Modifier.size(25.dp)) },
-                                label = { Text(title, maxLines = 1, textAlign = TextAlign.Center) },
+                                label = { Text(title, maxLines = 2, textAlign = TextAlign.Center) },
                             )
                         }
                     }
@@ -224,6 +236,13 @@ internal fun VetroffApp(
     }
 
     // Modal Bottom Sheets & Dialogs
+    if (connectionOpen) {
+        ConnectionSheet(state, actions,
+            onServers = { connectionOpen = false; serversSheetOpen = true },
+            onDiagnostics = { connectionOpen = false; navigate(PAGE_DIAGNOSTICS) },
+            onDismiss = { connectionOpen = false },
+        )
+    }
     if (addProfileOpen) {
         AddProfileSheet(state, actions) { addProfileOpen = false }
     }
@@ -253,18 +272,19 @@ internal fun VetroffApp(
     state.importPreview?.let { preview ->
         ImportPreviewDialog(preview, actions::confirmImportPreview, actions::dismissImportPreview)
     }
-    state.pendingReconnectProfile?.let { nextProfile ->
+    state.pendingReconnect?.let { choice ->
+        val target = if (choice.automatic) (if (ru) "Автовыбор" else "Automatic") else choice.profile.name
         AlertDialog(
             onDismissRequest = actions::dismissReconnectSwitch,
             title = { Text(if (ru) "Переподключиться?" else "Reconnect?") },
             text = {
                 Text(
-                    if (ru) "VPN на короткое время отключится. Новый сервер: ${nextProfile.name}"
-                    else "VPN will briefly disconnect. New server: ${nextProfile.name}"
+                    if (ru) "VPN ненадолго отключится при переходе на «$target»."
+                    else "VPN will briefly disconnect when switching to “$target”."
                 )
             },
             confirmButton = {
-                NativeTextButton(onClick = { actions.confirmReconnectSwitch(nextProfile) }) {
+                NativeTextButton(onClick = actions::confirmReconnectSwitch) {
                     Text(if (ru) "Переподключиться" else "Reconnect")
                 }
             },

@@ -6,16 +6,32 @@ import android.content.Context
 import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
+import app.vetroff.client.core.AutoBalance
 
 /** Private same-UID provider in the process owning profile preferences. */
 class TunnelConfigProvider : ContentProvider() {
     override fun onCreate() = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
-        if (method != "selected") return null
         val app = context ?: return null
-        val selected = ProfileStore(app).read().selected?.takeUnless { it.removedFromSubscription } ?: return null
-        return TunnelClient.startIntent(app, selected).extras
+        val state = ProfileStore(app).read()
+        val profile = when (method) {
+            "selected" -> TunnelSettingsStore(app).startProfile(state)
+            "candidate" -> state.entries.firstOrNull { it.id == arg }
+            "pool" -> {
+                val current = state.entries.firstOrNull { it.id == arg } ?: return null
+                val store = TunnelSettingsStore(app)
+                val chain = store.chain()
+                val exit = if (chain.enabled) {
+                    state.entries.firstOrNull { it.id == chain.exitProfileId && !it.removedFromSubscription } ?: return null
+                } else null
+                val ids = AutoBalance.candidates(state.entries, current, exit,
+                    store.effectiveDnsFilterRules().isNotBlank(), store.lanProxy().enabled, !store.read().ipv6)
+                return Bundle().apply { putStringArrayList("ids", ArrayList(ids)) }
+            }
+            else -> null
+        }?.takeUnless { it.removedFromSubscription } ?: return null
+        return TunnelClient.startIntent(app, profile).extras
     }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
@@ -26,12 +42,27 @@ class TunnelConfigProvider : ContentProvider() {
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
 
     companion object {
-        internal fun selected(context: Context): TunnelRequest? = runCatching {
+        private fun call(context: Context, method: String, arg: String?): Bundle? = runCatching {
             val uri = Uri.parse("content://${context.packageName}.tunnel-config")
-            val extras = context.contentResolver.acquireUnstableContentProviderClient(uri)?.use {
-                it.call("selected", null, null)
-            } ?: return null
-            TunnelRequest.parse(android.content.Intent().putExtras(extras))
+            context.contentResolver.acquireUnstableContentProviderClient(uri)?.use { it.call(method, arg, null) }
         }.getOrNull()
+
+        internal fun selected(context: Context): TunnelRequest? =
+            call(context, "selected", null)?.let { TunnelRequest.parse(android.content.Intent().putExtras(it)) }
+
+        // Only IDs cross Binder in bulk. Fetch a fresh, validated start request for each bounded probe.
+        internal fun pool(context: Context, currentId: String): List<String> =
+            call(context, "pool", currentId)?.getStringArrayList("ids").orEmpty()
+
+        internal fun candidate(context: Context, id: String, current: TunnelRequest): TunnelRequest? {
+            val extras = call(context, "candidate", id) ?: return null
+            val next = TunnelRequest.parse(android.content.Intent().putExtras(extras)) ?: return null
+            return next.takeIf {
+                it.settings.autoBalance && it.profile.id == id &&
+                    it.profile.subscription == current.profile.subscription && it.chainExit == current.chainExit &&
+                    it.include == current.include && it.apps == current.apps && it.excludedRoutes == current.excludedRoutes &&
+                    it.dnsFilterRules == current.dnsFilterRules && it.lanConfig == current.lanConfig
+            }
+        }
     }
 }

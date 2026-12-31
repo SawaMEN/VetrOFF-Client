@@ -28,7 +28,9 @@ for old, new in [
     ('git apply rust/candidates/neqo-0.37.0/bridge-compatibility.patch',
      'git apply rust/candidates/neqo-0.37.0/bridge-compatibility.patch\n'
      """grep -Fxq 'const Version = "0.37.0"' internal/neqo/api.go"""),
-    ('cd "$src"', 'cd "$src"\ncp "$VETROFF_PROBE"/*.go android/sdk/'),
+    ('cd "$src"', 'cd "$src"\ncp "$VETROFF_PROBE"/*.go android/sdk/\n'
+                  'cp -R "$VETROFF_PROBE/clientprobe" internal/\n'
+                  'cp "$VETROFF_PROBE/tun/latency.go" host/tun/androidtun/'),
 ]:
     if driver.count(old) != 1:
         raise SystemExit("VetroffProxy build contract changed")
@@ -39,6 +41,7 @@ PY
 mkdir "$stage/portable"
 git -C "$source_dir" archive HEAD | tar -xf - -C "$stage/portable"
 cp "$VETROFF_PROBE"/*.go "$stage/portable/android/sdk/"
-(cd "$stage/portable" && go test -mod=readonly ./android/sdk -run '^(TestPanelH2Links|TestProbeRejectsMalformedLink)$' -v)
+cp -R "$VETROFF_PROBE/clientprobe" "$stage/portable/internal/"
+(cd "$stage/portable" && go test -mod=readonly ./android/sdk ./internal/clientprobe -run '^(TestPanelH2Links|TestProbeRejectsMalformedLink|TestLatency|TestInspect|TestAudit)$' -v)
 bash "$stage/native-build.sh" "$stage/native" "$arch"
 (cd "$stage/native/package" && sha256sum -c SHA256SUMS)

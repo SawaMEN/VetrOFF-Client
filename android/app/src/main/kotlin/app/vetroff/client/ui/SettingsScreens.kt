@@ -37,7 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
@@ -177,6 +177,12 @@ internal fun SettingsOverviewScreen(
                 else (if (ru) "Выключена" else "Off"),
                 icon = R.drawable.settings_input,
             ) { onNavigate(PAGE_INBOUND) }
+
+            SettingsCardItem(
+                title = if (ru) "Диагностика сети" else "Network checks",
+                summary = if (ru) "Белые списки, сервисы и утечки" else "Allowlist, services and leaks",
+                icon = R.drawable.home_health,
+            ) { onNavigate(PAGE_DIAGNOSTICS) }
 
             SettingsCardItem(
                 title = if (ru) "Журнал подключения" else "Logs",
@@ -382,6 +388,15 @@ internal fun GeneralSettingsScreen(
                         onChange = actions::setReduceMotion,
                     )
                     HorizontalDivider(Modifier.padding(start = 74.dp), color = scheme.outlineVariant.copy(alpha = 0.4f))
+                    NativeSettingsLink(
+                        title = if (ru) "Уведомления VPN" else "VPN notifications",
+                        summary = if (state.notificationsEnabled) {
+                            if (ru) "Включены · Настройки Android" else "Enabled · Android settings"
+                        } else if (ru) "Выключены · Разрешить в Android" else "Off · Allow in Android",
+                        icon = R.drawable.native_shield,
+                        onClick = actions::openNotificationSettings,
+                    )
+                    HorizontalDivider(Modifier.padding(start = 74.dp), color = scheme.outlineVariant.copy(alpha = 0.4f))
                     NativeSwitchRow(
                         title = if (ru) "Динамическое уведомление" else "Dynamic notification",
                         summary = if (ru) "Показывать активный сервер и протокол" else "Show active server and protocol",
@@ -391,13 +406,10 @@ internal fun GeneralSettingsScreen(
                         onChange = actions::setDynamicNotification,
                     )
                     HorizontalDivider(Modifier.padding(start = 74.dp), color = scheme.outlineVariant.copy(alpha = 0.4f))
-                    NativeSwitchRow(
-                        title = if (ru) "Умный выбор сервера" else "Smart server selection",
-                        summary = if (ru) "При подключении выбирать самый быстрый проверенный узел" else "Pick the fastest probed server automatically on connect",
-                        icon = R.drawable.native_flash,
-                        checked = state.smartSelection,
-                        enabled = true,
-                        onChange = actions::setSmartSelection,
+                    NativeSettingsLink(
+                        title = if (ru) "Оптимизация батареи" else "Battery optimization",
+                        icon = R.drawable.privacy_security,
+                        onClick = actions::openBatterySettings,
                     )
                     HorizontalDivider(Modifier.padding(start = 74.dp), color = scheme.outlineVariant.copy(alpha = 0.4f))
                     NativeSwitchRow(
@@ -407,25 +419,6 @@ internal fun GeneralSettingsScreen(
                         checked = state.subscriptionsAutoUpdate,
                         enabled = true,
                         onChange = actions::setSubscriptionsAutoUpdate,
-                    )
-                }
-            }
-
-            // System Settings shortcuts (matching hiddify-app GeneralSettingsScreen)
-            NativeSurface(Modifier.fillMaxWidth()) {
-                Column {
-                    NativeSettingsLink(
-                        title = if (ru) "Настройки уведомлений" else "Notification settings",
-                        icon = R.drawable.native_info,
-                        summary = if (ru) "Канал уведомления VPN в Android" else "Android VPN notification channel",
-                        onClick = actions::openNotificationSettings,
-                    )
-                    HorizontalDivider(Modifier.padding(start = 74.dp), color = scheme.outlineVariant.copy(alpha = 0.4f))
-                    NativeSettingsLink(
-                        title = if (ru) "Оптимизация батареи" else "Battery optimization",
-                        icon = R.drawable.privacy_security,
-                        summary = if (ru) "Защита фонового VPN-процесса от выгрузки" else "Keep background VPN process running reliably",
-                        onClick = actions::openBatterySettings,
                     )
                 }
             }
@@ -443,7 +436,7 @@ internal fun TunnelSettingsScreen(
     val ru = AppLocale.isRussian(context)
     val settings = state.tunnelSettings
     var mtuSlider by remember(settings.mtu) { mutableFloatStateOf(settings.mtu.toFloat()) }
-    val isVetroff = state.profiles.selected?.protocol == Protocol.VETROFF
+    val isVetroff = state.activeOrSelectedProfile?.protocol == Protocol.VETROFF
 
     Column(Modifier.fillMaxSize()) {
         NativePageHeader(if (ru) "Туннель" else "Tunnel", onBack)
@@ -469,7 +462,7 @@ internal fun TunnelSettingsScreen(
                             if (v != settings.mtu) actions.saveTunnelSettings(settings.copy(mtu = v))
                         },
                         valueRange = 1280f..1500f,
-                        enabled = state.editable,
+                        enabled = !state.busy,
                     )
                     Text(
                         if (ru) "Диапазон 1280–1500. По умолчанию 1500." else "Range 1280–1500. Default 1500.",
@@ -488,7 +481,7 @@ internal fun TunnelSettingsScreen(
                         else (if (ru) "Только IPv4 (блокировка IPv6 для VPN-приложений)" else "IPv4-only (blocks IPv6 for VPN apps)"),
                         icon = R.drawable.native_inbound_tun,
                         checked = settings.ipv6 || isVetroff,
-                        enabled = state.editable && !isVetroff,
+                        enabled = !state.busy && !isVetroff,
                     ) { actions.saveTunnelSettings(settings.copy(ipv6 = it)) }
 
                     HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -498,8 +491,8 @@ internal fun TunnelSettingsScreen(
                         summary = if (ru) "До 4 попыток пересоздания туннеля после обрыва ядра или смены сети"
                         else "Up to 4 retries after core failure or network return",
                         icon = R.drawable.native_refresh,
-                        checked = settings.autoRecover,
-                        enabled = state.editable,
+                        checked = settings.autoRecover || settings.autoBalance,
+                        enabled = !state.busy && !settings.autoBalance,
                     ) { actions.saveTunnelSettings(settings.copy(autoRecover = it)) }
 
                     HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -510,19 +503,12 @@ internal fun TunnelSettingsScreen(
                         else "Disable UDP transport in VetroffProxy when UDP is blocked",
                         icon = R.drawable.settings_layers,
                         checked = settings.vetroffTcpOnly,
-                        enabled = state.editable,
+                        enabled = !state.busy,
                     ) { actions.saveTunnelSettings(settings.copy(vetroffTcpOnly = it)) }
                 }
             }
 
-            if (!state.editable) {
-                Text(
-                    if (ru) "Остановите VPN, чтобы изменить параметры туннеля." else "Disconnect VPN to edit tunnel settings.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
-            }
+            PrivacyPending(state, actions, ru)
         }
     }
 }
@@ -557,6 +543,7 @@ internal fun DnsSettingsScreen(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            PrivacyPending(state, actions, ru)
             if (state.profiles.selected?.protocol == Protocol.NAIVE) {
                 NativeSurface(Modifier.fillMaxWidth()) {
                     Text(
@@ -575,7 +562,7 @@ internal fun DnsSettingsScreen(
                         for ((label, v4, v6) in presets) {
                             FilterChip(
                                 selected = dns4 == v4 && dns6 == v6,
-                                enabled = state.editable,
+                                enabled = !state.busy,
                                 onClick = {
                                     dns4 = v4; dns6 = v6; err = null
                                     actions.saveTunnelSettings(settings.copy(dns4 = v4, dns6 = v6))
@@ -593,7 +580,7 @@ internal fun DnsSettingsScreen(
                         onValueChange = { dns4 = it; err = null },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("DNS IPv4") },
-                        enabled = state.editable,
+                        enabled = !state.busy,
                         singleLine = true,
                     )
                     OutlinedTextField(
@@ -601,7 +588,7 @@ internal fun DnsSettingsScreen(
                         onValueChange = { dns6 = it; err = null },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("DNS IPv6") },
-                        enabled = state.editable && (settings.ipv6 || state.profiles.selected?.protocol == Protocol.VETROFF),
+                        enabled = !state.busy && (settings.ipv6 || state.profiles.selected?.protocol == Protocol.VETROFF),
                         singleLine = true,
                     )
                     err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -616,7 +603,7 @@ internal fun DnsSettingsScreen(
                                 actions.toast(if (ru) "DNS сохранён" else "DNS saved")
                             }
                         },
-                        enabled = state.editable,
+                        enabled = !state.busy,
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(if (ru) "Сохранить DNS" else "Save DNS") }
                 }
@@ -822,7 +809,7 @@ internal fun WifiGuideScreen(
 
     Column(Modifier.fillMaxSize()) {
         NativePageHeader(if (ru) "Подключение к Wi-Fi" else "Wi-Fi sharing guide", onBack)
-        PrimaryScrollableTabRow(
+        ScrollableTabRow(
             selectedTabIndex = pager.currentPage,
             containerColor = Color.Transparent,
             edgePadding = 16.dp,
@@ -972,7 +959,7 @@ internal fun ChainScreen(
 ) {
     val context = LocalContext.current
     val ru = AppLocale.isRussian(context)
-    val primary = state.profiles.selected
+    val primary = state.activeOrSelectedProfile
     val exitCandidates = remember(state.profiles.entries, primary) {
         state.profiles.entries.filter { !it.removedFromSubscription && primary != null && ChainConfig.canChain(primary, it) }
     }

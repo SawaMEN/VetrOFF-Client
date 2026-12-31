@@ -7,6 +7,9 @@ import java.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 
+// URI user info is not form data. A literal '+' is part of the credential.
+internal fun decodeUserInfo(value: String): String = URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
+
 /** Structured fields and safe summaries for editing and inspecting profiles of all five protocols. */
 object ProfileForm {
     data class VetroffFields(
@@ -59,6 +62,7 @@ object ProfileForm {
         val port: Int,
         val username: String,
         val password: String,
+        val sni: String = "",
     )
 
     data class SudokuFields(
@@ -220,7 +224,7 @@ object ProfileForm {
             rawPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: 443
         }
         val mport = query["mport"].orEmpty().ifBlank { if (isHopInAuthority) rawPort else "" }
-        val auth = if (rawAuth.isNotEmpty()) URLDecoder.decode(rawAuth, "UTF-8") else ""
+        val auth = if (rawAuth.isNotEmpty()) decodeUserInfo(rawAuth) else ""
         HysteriaFields(
             host = host,
             port = port,
@@ -255,18 +259,30 @@ object ProfileForm {
 
     fun parseNaive(link: String): NaiveFields? = runCatching {
         val uri = URI.create(link.substringBefore('#'))
-        val scheme = when (uri.scheme) {
-            "naive+https", "https" -> "naive+https"
-            "naive+quic", "quic" -> "naive+quic"
+        if (uri.path !in listOf("", "/") || uri.port != -1 && uri.port !in 1..65535 ||
+            uri.rawAuthority?.endsWith(':') != false) return null
+        val query = parseQuery(uri.rawQuery)
+        if (query.keys.any { it !in setOf("sni", "quic", "host", "quic_congestion_control") }) return null
+        val quic = when (query["quic"]?.lowercase()) {
+            "true", "1" -> true
+            "false", "0" -> false
+            null -> null
             else -> return null
         }
-        val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
-        val port = if (uri.port > 0) uri.port else 443
+        val scheme = when (uri.scheme) {
+            "naive" -> if (quic == true) "naive+quic" else "naive+https"
+            "naive+https", "https" -> if (quic == true) return null else "naive+https"
+            "naive+quic", "quic" -> if (quic == false) return null else "naive+quic"
+            else -> return null
+        }
+        val host = uri.host?.takeIf { it.isNotBlank() && '%' !in it } ?: return null
+        val sni = query["sni"].orEmpty()
+        if (sni.isNotEmpty() && !HysteriaTls.validSni(sni)) return null
         val userInfo = uri.rawUserInfo.orEmpty()
-        val colon = userInfo.indexOf(':')
-        val user = if (colon >= 0) URLDecoder.decode(userInfo.substring(0, colon), "UTF-8") else URLDecoder.decode(userInfo, "UTF-8")
-        val pass = if (colon >= 0) URLDecoder.decode(userInfo.substring(colon + 1), "UTF-8") else ""
-        NaiveFields(scheme, host, port, user, pass)
+        val user = decodeUserInfo(userInfo.substringBefore(':'))
+        val pass = decodeUserInfo(userInfo.substringAfter(':', ""))
+        if (user.isEmpty() && pass.isNotEmpty()) return null
+        NaiveFields(scheme, host, if (uri.port == -1) 443 else uri.port, user, pass, sni)
     }.getOrNull()
 
     fun buildNaive(fields: NaiveFields, name: String = ""): String {
@@ -274,6 +290,9 @@ object ProfileForm {
         require(fields.scheme in setOf("naive+https", "naive+quic"))
         require(host.isNotEmpty() && fields.port in 1..65535) { "Invalid NaiveProxy host or port" }
         val formattedHost = if (':' in host && !host.startsWith("[")) "[$host]" else host
+        require(fields.username.isNotEmpty() || fields.password.isEmpty())
+        require(fields.sni.isEmpty() || HysteriaTls.validSni(fields.sni))
+        val query = if (fields.sni.isEmpty()) "" else "?sni=${encode(fields.sni)}"
         val userInfo = when {
             fields.username.isNotEmpty() && fields.password.isNotEmpty() ->
                 "${encode(fields.username)}:${encode(fields.password)}@"
@@ -281,7 +300,9 @@ object ProfileForm {
             else -> ""
         }
         val fragment = if (name.isNotBlank()) "#${encode(name.trim())}" else ""
-        return "${fields.scheme}://$userInfo$formattedHost:${fields.port}$fragment"
+        val link = "${fields.scheme}://$userInfo$formattedHost:${fields.port}$query$fragment"
+        require(parseNaive(link)?.host == formattedHost)
+        return link
     }
 
     fun parseSudoku(link: String): SudokuFields? = runCatching {
@@ -510,33 +531,47 @@ object ProfileForm {
 
     /** Returns a non-secret endpoint summary (host:port / transport) for display in Profile Details. */
     fun endpointSummary(profile: Profile): String? = when (profile.protocol) {
-        Protocol.HYSTERIA -> parseHysteria(profile.link)?.let {
-            buildString {
-                append("${it.host}:${it.port}")
-                if (it.mport.isNotBlank()) append(" (${it.mport})")
-                if (it.sni.isNotBlank()) append(" · SNI ${it.sni}")
-                if (it.obfs.isNotBlank()) append(" · ${it.obfs}")
-                if (it.ech.isNotBlank()) append(" · ECH")
-            }
+        Protocol.HYSTERIA -> parseHysteria(HysteriaTls.effectiveLink(profile))?.let {
+            endpoint(it.host, it.port.toString(), listOfNotNull("QUIC",
+                it.obfs.takeIf { mode -> mode in setOf("salamander", "gecko") }, sni(it.sni)))
         }
         Protocol.NAIVE -> parseNaive(profile.link)?.let {
             val proto = if (it.scheme == "naive+quic") "QUIC" else "HTTPS"
-            "${it.host}:${it.port} · $proto"
+            endpoint(it.host, it.port.toString(), listOfNotNull(proto, sni(it.sni)))
         }
-        Protocol.SUDOKU -> parseSudoku(profile.link)?.let { s ->
-            val mask = if (s.disableHttpMask) "no-mask" else s.httpMaskMode + (if (s.httpMaskTls) "+TLS" else "")
-            "${s.host}:${s.port} · ${s.aead} · $mask"
-        }
-        Protocol.MIERU -> parseMieru(profile.link)?.let { m ->
-            val portPart = m.portRange.ifBlank { m.port.toString() }
-            "${m.host}:$portPart · ${m.transport}"
-        }
-        Protocol.VETROFF -> inspectVetroff(profile.link)?.let { v ->
-            listOfNotNull(
-                v.endpoint.takeIf { it.isNotBlank() },
-                v.transport.takeIf { it.isNotBlank() },
-            ).joinToString(" · ").takeIf { it.isNotBlank() }
-        }
+        Protocol.SUDOKU -> runCatching {
+            val raw = Base64.getUrlDecoder().decode(profile.link.substringBefore('#').removePrefix("sudoku://"))
+            val obj = JSONObject(String(raw, Charsets.UTF_8))
+            val aead = obj.optString("e").takeIf { it in setOf("chacha20-poly1305", "aes-128-gcm", "aes-256-gcm", "none") }
+            endpoint(obj.getString("h"), obj.getInt("p").toString(), listOfNotNull("TCP", aead))
+        }.getOrNull()
+        Protocol.MIERU -> runCatching {
+            val root = JSONObject(profile.link)
+            val active = root.getString("activeProfile")
+            val profiles = root.getJSONArray("profiles")
+            val entry = (0 until profiles.length()).asSequence().map { profiles.getJSONObject(it) }
+                .firstOrNull { it.optString("profileName") == active } ?: return null
+            val servers = entry.getJSONArray("servers")
+            val server = servers.getJSONObject(0)
+            val host = server.optString("ipAddress").ifBlank { server.optString("domainName") }
+            val bindings = server.getJSONArray("portBindings")
+            val binding = bindings.getJSONObject(0)
+            val port = binding.optInt("port", 0).takeIf { it > 0 }?.toString() ?: binding.optString("portRange")
+            val transport = binding.optString("protocol").takeIf { it in setOf("TCP", "UDP") }
+            endpoint(host, port, listOfNotNull(transport, extra(servers.length()), extra(bindings.length())))
+        }.getOrNull()
+        Protocol.VETROFF -> runCatching {
+            // The URI authority is the whole encoded configuration, including credentials.
+            val raw = Base64.getUrlDecoder().decode(profile.link.substringBefore('#').removePrefix("vetroff://"))
+            val obj = JSONObject(String(raw, Charsets.UTF_8))
+            val servers = obj.getJSONArray("servers")
+            val uri = URI.create(servers.getString(0))
+            val transport = obj.optString("transport").takeIf {
+                it in setOf("h2-connect", "h3-connect", "h3-post", "vat", "xhttp", "auto")
+            }
+            endpoint(uri.host ?: return null, (if (uri.port < 0) 443 else uri.port).toString(),
+                listOfNotNull(extra(servers.length()), transport, sni(obj.optString("sni"))))
+        }.getOrNull()
     }
 
     private fun splitHostPortSpec(hostPort: String): Pair<String, String>? {
@@ -553,6 +588,18 @@ object ProfileForm {
             if (colon < 0) hostPort to ""
             else hostPort.substring(0, colon) to hostPort.substring(colon + 1)
         }
+    }
+
+    private fun extra(count: Int) = if (count > 1) "+${count - 1}" else null
+    private fun sni(name: String) = name.takeIf(HysteriaTls::validSni)?.let { "SNI $it" }
+
+    private fun endpoint(host: String, port: String, details: List<String>): String? {
+        val raw = host.removeSurrounding("[", "]")
+        if (IpRange.numeric(raw) == null && !HysteriaTls.validSni(raw.removeSuffix("."))) return null
+        if (!port.matches(Regex("[0-9]{1,5}(-[0-9]{1,5})?")) ||
+            port.split('-').any { it.toInt() !in 1..65535 }) return null
+        val address = if (':' in raw) "[$raw]:$port" else "$raw:$port"
+        return (listOf(address) + details).joinToString(" · ")
     }
 
     private fun parseQuery(rawQuery: String?): Map<String, String> {

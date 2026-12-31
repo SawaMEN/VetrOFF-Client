@@ -1,5 +1,6 @@
 package app.vetroff.client
 
+import app.vetroff.client.core.AuditOptions
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
@@ -9,7 +10,10 @@ import android.net.Uri
 import android.os.Bundle
 import app.vetroff.client.core.ChainConfig
 import app.vetroff.client.core.ConnectionStatus
+import app.vetroff.client.core.HysteriaTls
 import app.vetroff.client.core.Profile
+import app.vetroff.client.core.Inspection
+import app.vetroff.client.core.RatePoint
 import app.vetroff.client.core.Protocol
 import app.vetroff.client.core.TrafficSample
 
@@ -20,6 +24,15 @@ internal object TunnelClient {
     var status = ConnectionStatus.IDLE
         private set
     var activeProfileId: String? = null
+        private set
+    data class RouteLatency(val sampledAt: Long, val millis: Long)
+    var routeLatencies = emptyMap<String, RouteLatency>()
+        private set
+    var access = AccessReport()
+        private set
+    var route: RouteSnapshot? = null
+        private set
+    var rateHistory: List<RatePoint> = emptyList()
         private set
     var traffic: TrafficSample? = null
         private set
@@ -42,35 +55,23 @@ internal object TunnelClient {
     val readySession: Session?
         get() = if (status == ConnectionStatus.READY) Session(process, revision) else null
 
-    sealed interface SpeedTestResult {
-        data class Success(val mbps: Double) : SpeedTestResult
-        data object Failed : SpeedTestResult
-        data object Unavailable : SpeedTestResult
+    private fun Session.token() = Bundle().also {
+        it.putLong("process", process)
+        it.putLong("revision", revision)
     }
 
+    fun audit(context: Context, session: Session, key: String): String? =
+        call(context, "audit", session.token().apply { putString("key", key) })?.getString("result")
+
+    fun inspect(context: Context, session: Session, kind: Inspection): String? =
+        call(context, "inspect", session.token().apply { putString("kind", kind.name) })?.getString("result")
+
     fun checkInternet(context: Context, session: Session): ActiveInternetResult {
-        val token = Bundle().apply {
-            putLong("process", session.process)
-            putLong("revision", session.revision)
-        }
-        val result = call(context, "checkInternet", token) ?: return ActiveInternetResult.Unavailable
+        val result = call(context, "checkInternet", session.token()) ?: return ActiveInternetResult.Unavailable
         return when {
             result.getBoolean("unavailable") -> ActiveInternetResult.Unavailable
             result.containsKey("millis") -> ActiveInternetResult.Success(result.getLong("millis"))
             else -> ActiveInternetResult.Failed
-        }
-    }
-
-    fun measureDownloadSpeed(context: Context, session: Session): SpeedTestResult {
-        val token = Bundle().apply {
-            putLong("process", session.process)
-            putLong("revision", session.revision)
-        }
-        val result = call(context, "speedTest", token) ?: return SpeedTestResult.Unavailable
-        return when {
-            result.getBoolean("unavailable") -> SpeedTestResult.Unavailable
-            result.containsKey("mbps") -> SpeedTestResult.Success(result.getDouble("mbps"))
-            else -> SpeedTestResult.Failed
         }
     }
 
@@ -88,7 +89,18 @@ internal object TunnelClient {
         revision = nextRevision
         process = nextProcess
         status = ConnectionStatus.entries.firstOrNull { it.name == state.getString("status") } ?: ConnectionStatus.IDLE
+        access = AccessReport.read(state.getBundle("access"))
         activeProfileId = state.getString("profile")
+        if (changed || previous != status) route = state.getBundle("route")?.let(::RouteSnapshot)
+        rateHistory = state.getLongArray("rates")?.let { points ->
+            List(points.size / 3) { i -> RatePoint(points[3 * i], points[3 * i + 1], points[3 * i + 2]) }
+        }.orEmpty()
+        routeLatencies = state.getBundle("latencies")?.let { values ->
+            values.keySet().associateWith { key ->
+                val pair = checkNotNull(values.getLongArray(key))
+                RouteLatency(pair[0], pair[1])
+            }
+        }.orEmpty()
         appliedParameters = state.getString("appliedParameters")
         connectedSinceElapsed = state.getLong("connectedSince", 0L)
         vetroffStatusJson = state.getString("vetroffStatus")
@@ -122,7 +134,10 @@ internal object TunnelClient {
             .putExtra(TunnelService.PROFILE, profile.id)
             .putExtra("profileName", profile.name)
             .putExtra("protocol", profile.protocol.name)
-            .putExtra("link", app.vetroff.client.core.HysteriaTls.effectiveLink(profile))
+            .putExtra("link", if (profile.protocol == Protocol.VETROFF) profile.link.substringBefore('#') else HysteriaTls.effectiveLink(profile))
+            .putExtra("subscriptionId", profile.subscription)
+            .putExtra("chainEnabled", chain.enabled)
+            .putExtra("autoBalance", tunnel.autoBalance)
             .putExtra("hy2UpMbps", profile.hysteriaUpMbps ?: 0)
             .putExtra("hy2DownMbps", profile.hysteriaDownMbps ?: 0)
             .putExtra("hy2FastOpen", profile.hysteriaFastOpen)
@@ -160,6 +175,7 @@ internal object TunnelClient {
             .putExtra("lanUser", lan.username)
             .putExtra("lanPassword", lan.password)
             .putExtra("dynamicNotification", dynamicNotification)
+            .putExtra(AuditOptions.KEY, displayPrefs.getString(AuditOptions.KEY, null))
             .apply {
                 if (resolvedExit != null) {
                     putExtra("chainExitId", resolvedExit.id)
@@ -232,8 +248,15 @@ class TunnelStateProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? = when (method) {
         "state" -> TunnelService.snapshot()
+        "audit" -> extras?.let { token ->
+            val key = token.getString("key")?.takeIf(AuditRequests::permitted) ?: return@let null
+            TunnelService.checkInternet(token, auditKey = key)
+        }
         "checkInternet" -> extras?.let { TunnelService.checkInternet(it) }
-        "speedTest" -> extras?.let { TunnelService.measureDownloadSpeed(it) }
+        "inspect" -> extras?.let { token ->
+            val kind = Inspection.entries.firstOrNull { it.name == token.getString("kind") }
+            kind?.let { TunnelService.checkInternet(token, it) }
+        }
         "logs" -> Bundle().apply {
             val process = TunnelService.snapshot().getLong("process")
             val known = if (extras != null && extras.getLong("process") == process) extras.getLong("revision", -1) else -1L

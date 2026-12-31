@@ -16,15 +16,25 @@ object ProxyConfig {
         require(port in 1024..65535)
         val address = "$HOST:$port"
         return when (profile.protocol) {
-            Protocol.NAIVE -> JSONObject().put("listen", "socks://$USER:$password@$address")
-                .put("proxy", profile.protocol.upstreamUrl(profile.link)).apply {
+            Protocol.NAIVE -> {
+                val fields = requireNotNull(ProfileForm.parseNaive(profile.link))
+                val tlsHost = fields.sni.ifEmpty { fields.host }
+                // Chromium uses the proxy URL hostname for certificate checks. Resolve only
+                // that hostname to the advertised address, without overriding destination DNS.
+                val url = ProfileForm.buildNaive(fields.copy(host = tlsHost, sni = "")).removePrefix("naive+")
+                JSONObject().put("listen", "socks://$USER:$password@$address").put("proxy", url).apply {
+                    val rules = listOfNotNull(
+                        if (!tlsHost.equals(fields.host, ignoreCase = true)) "MAP $tlsHost ${fields.host}" else null,
+                        profile.naiveHostResolverRules?.trim()?.takeIf { it.isNotEmpty() },
+                    )
+                    if (rules.isNotEmpty()) put("host-resolver-rules", rules.joinToString(", "))
                     profile.naiveConcurrency?.takeIf { it in 2..4 }?.let { put("insecure-concurrency", it) }
                     if (profile.naiveNoPostQuantum) put("no-post-quantum", true)
                     ProtocolOptions.normalizeNaiveHeaders(profile.naiveExtraHeaders)?.let { put("extra-headers", it) }
-                    profile.naiveHostResolverRules?.trim()?.takeIf { it.isNotEmpty() }?.let { put("host-resolver-rules", it) }
                     profile.naiveTunnelTimeoutSec?.let { put("tunnel-timeout", it) }
                     profile.naiveIdleTimeoutSec?.let { put("idle-timeout", it) }
                 }
+            }
             Protocol.HYSTERIA -> {
                 val socks = JSONObject().put("listen", address).put("username", USER).put("password", password)
                 val serverUri = normalizeHysteriaMport(profile.protocol.upstreamUrl(HysteriaTls.effectiveLink(profile)))
@@ -57,7 +67,7 @@ object ProxyConfig {
                     }
                 }
             }
-            Protocol.SUDOKU -> JSONObject().put("share", profile.link).put("port", port)
+            Protocol.SUDOKU -> JSONObject().put("share", profile.link.substringBefore('#')).put("port", port)
             Protocol.MIERU -> buildMieruConfig(profile, port, password)
             Protocol.VETROFF -> error("VetroffProxy uses a platform TUN adapter")
         }.toString()
