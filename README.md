@@ -10,11 +10,11 @@
 
 | Протокол | Официальный релиз | Импорт и сборка Android |
 | --- | --- | --- |
-| VetroffProxy | [v0.1.7](https://github.com/SawaMEN/VetroffProxy/releases/tag/v0.1.7) | `vetroff://`. Единая сборка SDK и TUN с NSS 3.135 и Neqo (статистика трафика, снимок состояния, режим TCP-only) |
-| NaiveProxy | [v154.0.8037.49-5](https://github.com/klzgrad/naiveproxy/releases/tag/v154.0.8037.49-5) | `naive+https://`, `naive+quic://` и `naive://` с SNI и выбором QUIC. Исполняемый файл из официального ARM64-плагина. TUN передаёт TCP, DNS обслуживает мост через отображение имён в IP |
-| Sudoku | [v0.5.2-2](https://github.com/SUDOKU-ASCII/sudoku/releases/tag/v0.5.2-2) | `sudoku://`. Ядро собрано из исходников официального релиза. Поддерживает приватный локальный SOCKS5 с паролем и работу выходным звеном цепочки |
-| Hysteria2 | [2.14.1](https://github.com/apernet/hysteria/releases/tag/app/v2.14.1) | `hysteria2://` и `hy2://`. Официальный Android ARM64-бинарник (SNI, pinSHA256, лимиты полосы) |
-| Mieru | [v3.41.0](https://github.com/enfein/mieru/releases/tag/v3.41.0) | JSON клиента с `profiles` и `activeProfile`, простые ссылки `mierus://` с портами TCP/UDP и диапазонами. Официальный Android ARM64-бинарник |
+| VetroffProxy | [v0.1.7](https://github.com/SawaMEN/VetroffProxy/releases/tag/v0.1.7) | `vetroff://` (канонический base64url JSON). Единая сборка SDK и TUN с NSS 3.135 и Neqo (`StartProtected` с `VpnService.protect`, Firefox 158/162 `browser_profile`, VAT H3↔H2, Bond / Bond UDP, Discover, H3→H2 fallback, Padding / Adaptive Padding / Fragmentation / Traffic Shaping, REALITY, XHTTP, структурированный редактор, статистика трафика и режим TCP-only) |
+| NaiveProxy | [v154.0.8037.49-5](https://github.com/klzgrad/naiveproxy/releases/tag/v154.0.8037.49-5) | `naive+https://` и `naive+quic://` и `naive://`. Исполняемый файл из официального ARM64-плагина (`insecure-concurrency` 1–4, `no-post-quantum`, `extra-headers`, `host-resolver-rules`, `tunnel-timeout`, `idle-timeout`). TUN передаёт TCP, DNS обслуживает мост через отображение имён в IP |
+| Sudoku | [v0.5.2-2](https://github.com/SUDOKU-ASCII/sudoku/releases/tag/v0.5.2-2) | `sudoku://`. Ядро собрано из исходников официального релиза (HTTPMask `ws`/`auto`/`stream`/`poll` + TLS/Mux/Path, AEAD, ASCII, packed downlink, `customTable`/`customTables`, структурированный редактор и выходное звено цепочки) |
+| Hysteria2 | [2.14.1](https://github.com/apernet/hysteria/releases/tag/app/v2.14.1) | `hysteria2://` и `hy2://`. Официальный Android ARM64-бинарник (SNI, `pinSHA256`, `ech`, `obfs` Salamander/Gecko, `mport` port-hopping, лимиты полосы и `disableLossCompensation`, `congestion` BBR/Reno + `bbrProfile`, `fastOpen`, `lazy`, `hopInterval`, `disablePathMTUDiscovery`, `disableChromeParrot`) |
+| Mieru | [v3.41.0](https://github.com/enfein/mieru/releases/tag/v3.41.0) | Официальная JSON-конфигурация клиента, ссылки `mierus://` и структурированный редактор (TCP/UDP, диапазоны портов, MTU, `multiplexing`, `handshakeMode` 0-RTT, `trafficPattern`: `tcpFragment` + target, `lowEntropy` 32–56, `nonce` и `advancedSettings.noCheckUpdate`). Официальный Android ARM64-бинарник |
 
 Коммит VetroffProxy, версии и SHA-256 остальных релизных файлов закреплены в [cores.lock.json](cores.lock.json). Мост [hev-socks5-tunnel 2.21.0](https://github.com/heiher/hev-socks5-tunnel/releases/tag/2.21.0) собирается из закреплённого коммита с его подмодулями. Проверка готовности в приложении относится к запуску локального туннеля. Для проверки удалённого сервера нужен реальный трафик.
 
@@ -91,7 +91,7 @@ Android планирует фоновое обновление примерно 
 
 ## Сборка
 
-Нужны JDK 17 или новее, Go 1.27.5, Python 3.11 или новее, Git, curl, Linux x86_64, Android SDK Platforms 28 и 35, Build Tools 35.0.0, NDK 29.0.14206865 и 30.0.16248370, Rust 1.100.1 с целью aarch64-linux-android, libclang, gyp, ninja, pkg-config, zlib, binutils, `zip` и `unzip`.
+Нужны JDK 17 или новее, Go 1.27.5, Python 3.11 или новее, Git, curl, Linux x86_64, Android SDK Platforms 28 и 37.2, Build Tools 37.0.0, NDK 30.0.16248370, Gradle 9.9.4 / AGP 9.5.3 / Kotlin 2.5.0, Rust 1.100.1 с целью aarch64-linux-android, libclang, gyp, ninja, pkg-config, zlib, binutils, `zip` и `unzip`.
 
 ```sh
 export ANDROID_HOME=/path/to/android-sdk

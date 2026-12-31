@@ -81,6 +81,7 @@ internal fun SettingsOverviewScreen(
     val ru = AppLocale.isRussian(context)
     var menuOpen by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
+    var confirmImportClip by remember { mutableStateOf(false) }
     var backupMenu by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
@@ -93,21 +94,35 @@ internal fun SettingsOverviewScreen(
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         DropdownMenuItem(
-                            text = { Text(if (ru) "Экспорт настроек (без паролей)" else "Export settings (anonymous)") },
-                            onClick = { menuOpen = false; actions.exportSettingsBackup(false) },
+                            text = { Text(if (ru) "Импорт из буфера" else "Import from clipboard") },
+                            enabled = state.editable,
+                            onClick = { menuOpen = false; confirmImportClip = true },
                         )
                         DropdownMenuItem(
-                            text = { Text(if (ru) "Экспорт настроек (полный)" else "Export settings (full)") },
-                            onClick = { menuOpen = false; actions.exportSettingsBackup(true) },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (ru) "Импорт настроек" else "Import settings") },
+                            text = { Text(if (ru) "Импорт из файла" else "Import from file") },
                             enabled = state.editable,
                             onClick = { menuOpen = false; actions.importSettingsBackup() },
                         )
                         HorizontalDivider()
                         DropdownMenuItem(
-                            text = { Text(if (ru) "Сбросить настройки" else "Reset settings") },
+                            text = { Text(if (ru) "Экспорт в буфер (без паролей)" else "Copy anonymous settings") },
+                            onClick = { menuOpen = false; actions.exportSettingsToClipboard(false) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (ru) "Экспорт в файл (без паролей)" else "Export anonymous file") },
+                            onClick = { menuOpen = false; actions.exportSettingsBackup(false) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (ru) "Экспорт в буфер (полный)" else "Copy full settings") },
+                            onClick = { menuOpen = false; actions.exportSettingsToClipboard(true) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (ru) "Экспорт в файл (полный)" else "Export full file") },
+                            onClick = { menuOpen = false; actions.exportSettingsBackup(true) },
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text(if (ru) "Сбросить настройки" else "Reset settings", color = MaterialTheme.colorScheme.error) },
                             enabled = state.editable,
                             onClick = { menuOpen = false; confirmReset = true },
                         )
@@ -210,6 +225,25 @@ internal fun SettingsOverviewScreen(
                     Text(if (ru) "Восстановить" else "Restore")
                 }
             },
+        )
+    }
+
+    if (confirmImportClip) {
+        AlertDialog(
+            onDismissRequest = { confirmImportClip = false },
+            title = { Text(if (ru) "Импорт настроек из буфера?" else "Import settings from clipboard?") },
+            text = {
+                Text(
+                    if (ru) "Текущие параметры туннеля, DNS, фильтров и оформления будут заменены значениями из буфера обмена. Профили и подписки сохранятся."
+                    else "Current tunnel, DNS, filter, and appearance settings will be replaced from the clipboard. Profiles and subscriptions stay intact."
+                )
+            },
+            confirmButton = {
+                NativeTextButton(onClick = { confirmImportClip = false; actions.importSettingsFromClipboard() }) {
+                    Text(if (ru) "Импортировать" else "Import")
+                }
+            },
+            dismissButton = { NativeTextButton(onClick = { confirmImportClip = false }) { Text(if (ru) "Отмена" else "Cancel") } },
         )
     }
 
@@ -370,6 +404,12 @@ internal fun GeneralSettingsScreen(
                         checked = state.dynamicNotification,
                         enabled = true,
                         onChange = actions::setDynamicNotification,
+                    )
+                    HorizontalDivider(Modifier.padding(start = 74.dp), color = scheme.outlineVariant.copy(alpha = 0.4f))
+                    NativeSettingsLink(
+                        title = if (ru) "Оптимизация батареи" else "Battery optimization",
+                        icon = R.drawable.privacy_security,
+                        onClick = actions::openBatterySettings,
                     )
                     HorizontalDivider(Modifier.padding(start = 74.dp), color = scheme.outlineVariant.copy(alpha = 0.4f))
                     NativeSwitchRow(

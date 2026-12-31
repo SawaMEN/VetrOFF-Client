@@ -335,8 +335,8 @@ class MainActivity : ComponentActivity() {
         val logs = frozenLog ?: TunnelClient.logs(this)
         val probes = if (probeDelegate.isInitialized()) serverProbes.queue else null
         uiState = uiState.copy(
-            versionName = info?.versionName ?: "1.0.0",
-            versionCode = info?.longVersionCode ?: 40L,
+            versionName = info?.versionName ?: "1.1.0",
+            versionCode = info?.longVersionCode ?: 42L,
             profiles = pState,
             probeResults = probes?.results.orEmpty(),
             individualProbes = probes?.individual.orEmpty(),
@@ -416,13 +416,31 @@ class MainActivity : ComponentActivity() {
         override fun updateProfileDns(profile: Profile, dns4: String?, dns6: String?) = this@MainActivity.updateProfileDns(profile, dns4, dns6)
         override fun updateProfileTls(profile: Profile, sni: String?, pin: String?) = this@MainActivity.updateProfileTls(profile, sni, pin)
         override fun updateProfileBandwidth(profile: Profile, upMbps: Int?, downMbps: Int?) = this@MainActivity.updateProfileBandwidth(profile, upMbps, downMbps)
+        override fun updateProfileHysteriaOptions(
+            profile: Profile, fastOpen: Boolean, lazy: Boolean, hopIntervalSec: Int?, disablePmtud: Boolean,
+            congestion: String?, bbrProfile: String?, disableChromeParrot: Boolean, disableLossComp: Boolean,
+        ) = this@MainActivity.updateProfileHysteriaOptions(
+            profile, fastOpen, lazy, hopIntervalSec, disablePmtud, congestion, bbrProfile, disableChromeParrot, disableLossComp,
+        )
+        override fun updateProfileNaiveOptions(
+            profile: Profile, concurrency: Int?, noPostQuantum: Boolean, extraHeaders: String?,
+            hostResolverRules: String?, tunnelTimeoutSec: Int?, idleTimeoutSec: Int?,
+        ) = this@MainActivity.updateProfileNaiveOptions(
+            profile, concurrency, noPostQuantum, extraHeaders, hostResolverRules, tunnelTimeoutSec, idleTimeoutSec,
+        )
+        override fun updateProfileMieruOptions(
+            profile: Profile, multiplexing: String?, handshakeMode: String?, tcpFragment: Boolean?,
+            tcpFragmentTarget: String?, lowEntropyMode: String?, nonceType: String?,
+        ) = this@MainActivity.updateProfileMieruOptions(
+            profile, multiplexing, handshakeMode, tcpFragment, tcpFragmentTarget, lowEntropyMode, nonceType,
+        )
         override fun importFromClipboard() = this@MainActivity.importFromClipboard()
         override fun importFromFile() = this@MainActivity.importFromFile()
         override fun launchQrScanner() = this@MainActivity.launchQrScanner()
         override fun importRawText(raw: String) = this@MainActivity.importRawText(raw)
         override fun confirmImportPreview() = this@MainActivity.confirmImportPreview()
         override fun dismissImportPreview() = this@MainActivity.dismissImportPreview()
-        override fun addSubscription(name: String, url: String) = this@MainActivity.addSubscription(name, url)
+        override fun addSubscription(name: String, url: String, autoRefresh: Boolean, interval: SubscriptionInterval) = this@MainActivity.addSubscription(name, url, autoRefresh, interval)
         override fun refreshSubscription(subscription: Subscription) = this@MainActivity.refreshSubscription(subscription)
         override fun refreshAllSubscriptions() = this@MainActivity.refreshAllSubscriptions()
         override fun toggleSubscriptionAutoRefresh(subscription: Subscription) = this@MainActivity.toggleSubscriptionAutoRefresh(subscription)
@@ -475,6 +493,9 @@ class MainActivity : ComponentActivity() {
         override fun restoreAppRoutingBackup() = this@MainActivity.restoreAppRoutingBackup()
         override fun exportSettingsBackup(includeSecrets: Boolean) = this@MainActivity.exportSettingsBackup(includeSecrets)
         override fun importSettingsBackup() = this@MainActivity.importSettingsBackup()
+        override fun exportSettingsToClipboard(includeSecrets: Boolean) = this@MainActivity.exportSettingsToClipboard(includeSecrets)
+        override fun importSettingsFromClipboard() = this@MainActivity.importSettingsFromClipboard()
+        override fun openBatterySettings() = this@MainActivity.openBatterySettings()
         override fun resetAllSettings() = this@MainActivity.resetAllSettings()
         override fun inspect(kind: Inspection) = this@MainActivity.inspect(kind)
         override fun clearCheckHistory() = this@MainActivity.clearCheckHistory()
@@ -647,6 +668,90 @@ class MainActivity : ComponentActivity() {
         updateProfiles { s -> s.copy(entries = s.entries.map { if (it.id == profile.id && !it.removedFromSubscription) it.copy(hysteriaUpMbps = upMbps, hysteriaDownMbps = downMbps) else it }) }
     }
 
+    private fun updateProfileHysteriaOptions(
+        profile: Profile,
+        fastOpen: Boolean,
+        lazy: Boolean,
+        hopIntervalSec: Int?,
+        disablePmtud: Boolean,
+        congestion: String?,
+        bbrProfile: String?,
+        disableChromeParrot: Boolean,
+        disableLossComp: Boolean,
+    ) {
+        if (!uiState.editable || profile.protocol != Protocol.HYSTERIA) return
+        updateProfiles { s ->
+            s.copy(entries = s.entries.map {
+                if (it.id == profile.id && !it.removedFromSubscription) {
+                    it.copy(
+                        hysteriaFastOpen = fastOpen,
+                        hysteriaLazy = lazy,
+                        hysteriaHopIntervalSec = hopIntervalSec,
+                        hysteriaDisablePmtud = disablePmtud,
+                        hysteriaCongestion = congestion,
+                        hysteriaBbrProfile = bbrProfile,
+                        hysteriaDisableChromeParrot = disableChromeParrot,
+                        hysteriaDisableLossComp = disableLossComp,
+                    )
+                } else it
+            })
+        }
+    }
+
+    private fun updateProfileNaiveOptions(
+        profile: Profile,
+        concurrency: Int?,
+        noPostQuantum: Boolean,
+        extraHeaders: String?,
+        hostResolverRules: String?,
+        tunnelTimeoutSec: Int?,
+        idleTimeoutSec: Int?,
+    ) {
+        if (!uiState.editable || profile.protocol != Protocol.NAIVE) return
+        val normalized = app.vetroff.client.core.ProtocolOptions.normalizeNaiveHeaders(extraHeaders)
+        val cleanedRules = hostResolverRules?.trim()?.takeIf { it.isNotEmpty() }
+        updateProfiles { s ->
+            s.copy(entries = s.entries.map {
+                if (it.id == profile.id && !it.removedFromSubscription) {
+                    it.copy(
+                        naiveConcurrency = concurrency,
+                        naiveNoPostQuantum = noPostQuantum,
+                        naiveExtraHeaders = normalized,
+                        naiveHostResolverRules = cleanedRules,
+                        naiveTunnelTimeoutSec = tunnelTimeoutSec,
+                        naiveIdleTimeoutSec = idleTimeoutSec,
+                    )
+                } else it
+            })
+        }
+    }
+
+    private fun updateProfileMieruOptions(
+        profile: Profile,
+        multiplexing: String?,
+        handshakeMode: String?,
+        tcpFragment: Boolean?,
+        tcpFragmentTarget: String?,
+        lowEntropyMode: String?,
+        nonceType: String?,
+    ) {
+        if (!uiState.editable || profile.protocol != Protocol.MIERU) return
+        updateProfiles { s ->
+            s.copy(entries = s.entries.map {
+                if (it.id == profile.id && !it.removedFromSubscription) {
+                    it.copy(
+                        mieruMultiplexing = multiplexing,
+                        mieruHandshakeMode = handshakeMode,
+                        mieruTcpFragment = tcpFragment,
+                        mieruTcpFragmentTarget = tcpFragmentTarget,
+                        mieruLowEntropyMode = lowEntropyMode,
+                        mieruNonceType = nonceType,
+                    )
+                } else it
+            })
+        }
+    }
+
     private fun importFromClipboard() {
         val manager = getSystemService(ClipboardManager::class.java)
         val clip = manager?.primaryClip
@@ -708,12 +813,12 @@ class MainActivity : ComponentActivity() {
         uiState = uiState.copy(importPreview = null)
     }
 
-    private fun addSubscription(name: String, url: String) {
+    private fun addSubscription(name: String, url: String, autoRefresh: Boolean = true, interval: SubscriptionInterval = SubscriptionInterval.SIX_HOURS) {
         if (profiles.read().subscriptions.any { it.url == url }) {
             toast(tr("Эта подписка уже добавлена.", "Subscription already exists."))
             return
         }
-        refreshInternal(Subscription(UUID.randomUUID().toString(), name, url), allowNew = true)
+        refreshInternal(Subscription(UUID.randomUUID().toString(), name, url, autoRefresh = autoRefresh, interval = interval), allowNew = true)
     }
 
     private fun refreshSubscription(subscription: Subscription) = refreshInternal(subscription, allowNew = false)
@@ -948,6 +1053,44 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun importSettingsBackup() { importSettingsLauncher.launch(arrayOf("*/*")) }
+
+    private fun exportSettingsToClipboard(includeSecrets: Boolean) {
+        val encoded = runCatching {
+            String(SettingsTransfer.encode(currentSettingsSnapshot(), includeSecrets), Charsets.UTF_8)
+        }.getOrNull()
+        if (encoded == null) toast(tr("Не удалось экспортировать настройки.", "Failed to export settings."))
+        else copySensitive("VetrOFF Settings", encoded)
+    }
+
+    private fun importSettingsFromClipboard() {
+        if (!uiState.editable) {
+            toast(tr("Остановите VPN перед импортом настроек.", "Disconnect VPN before importing settings."))
+            return
+        }
+        val raw = getSystemService(ClipboardManager::class.java)?.primaryClip?.let { clip ->
+            if (clip.itemCount > 0) clip.getItemAt(0).coerceToText(this)?.toString() else null
+        }.orEmpty().trim()
+        if (raw.isEmpty()) {
+            toast(tr("Буфер обмена пуст.", "Clipboard is empty."))
+            return
+        }
+        if (raw.length > SettingsTransfer.MAX_BYTES) {
+            toast(tr("Слишком большой файл настроек.", "Settings data is too large."))
+            return
+        }
+        val decoded = runCatching { SettingsTransfer.decode(raw) }.getOrNull()
+        if (decoded == null) toast(tr("В буфере нет корректных настроек VetrOFF.", "Clipboard does not contain valid VetrOFF settings."))
+        else applyImportedSettings(decoded)
+    }
+
+    private fun openBatterySettings() {
+        val intent = Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        runCatching { startActivity(intent) }.onFailure {
+            runCatching {
+                startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            }
+        }
+    }
 
     private fun resetAllSettings() {
         if (!uiState.editable) return

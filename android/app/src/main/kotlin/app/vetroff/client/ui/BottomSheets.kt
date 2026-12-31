@@ -27,6 +27,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -68,7 +70,9 @@ import app.vetroff.client.core.LanProxyConfig
 import app.vetroff.client.core.Profile
 import app.vetroff.client.core.ProfileForm
 import app.vetroff.client.core.ProfileTransfer
+import app.vetroff.client.core.SubscriptionInterval
 import app.vetroff.client.core.Protocol
+import app.vetroff.client.core.ProtocolOptions
 import app.vetroff.client.core.ServerOrder
 import app.vetroff.client.core.ServerProbeResult
 import app.vetroff.client.core.ServerRegionDetector
@@ -90,6 +94,8 @@ internal fun AddProfileSheet(
     var isSubscription by rememberSaveable { mutableStateOf(true) }
     var name by rememberSaveable { mutableStateOf("") }
     var raw by rememberSaveable { mutableStateOf("") }
+    var autoRefresh by rememberSaveable { mutableStateOf(true) }
+    var intervalName by rememberSaveable { mutableStateOf(SubscriptionInterval.SIX_HOURS.name) }
     var selectedProto by rememberSaveable { mutableStateOf(Protocol.VETROFF.name) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -242,6 +248,42 @@ internal fun AddProfileSheet(
                     isError = errorText != null,
                     supportingText = errorText?.let { msg -> { Text(msg) } },
                 )
+                if (isSubscription) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(if (ru) "Автообновление" else "Auto-update", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                if (ru) "Обновлять серверы и трафик в фоне" else "Refresh servers and usage in background",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = autoRefresh, onCheckedChange = { autoRefresh = it })
+                    }
+                    if (autoRefresh) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 20.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            for (iv in SubscriptionInterval.entries) {
+                                FilterChip(
+                                    selected = intervalName == iv.name,
+                                    onClick = { intervalName = iv.name },
+                                    label = { Text("${iv.hours}${if (ru) "ч" else "h"}") },
+                                )
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(16.dp))
                 NativeButton(
                     onClick = {
@@ -251,7 +293,7 @@ internal fun AddProfileSheet(
                                 errorText = if (ru) "Введите корректную HTTPS-ссылку" else "Enter a valid HTTPS URL"
                             } else {
                                 onDismiss()
-                                actions.addSubscription(name.trim().ifEmpty { if (ru) "Подписка" else "Subscription" }, trimmed)
+                                actions.addSubscription(name.trim().ifEmpty { if (ru) "Подписка" else "Subscription" }, trimmed, autoRefresh, SubscriptionInterval.entries.firstOrNull { it.name == intervalName } ?: SubscriptionInterval.SIX_HOURS)
                             }
                         } else {
                             val proto = Protocol.entries.firstOrNull { it.name == selectedProto } ?: Protocol.VETROFF
@@ -377,7 +419,7 @@ internal fun ProfilesSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (region != null) {
-                                    Text(region.flag, style = MaterialTheme.typography.titleMedium)
+                                    NativeOutboundCountryBadge(region.code, 32.dp, profile.name)
                                     Spacer(Modifier.width(10.dp))
                                 }
                                 Column(Modifier.weight(1f)) {
@@ -443,6 +485,9 @@ internal fun ServersSheet(
     val context = LocalContext.current
     val ru = AppLocale.isRussian(context)
     var search by rememberSaveable { mutableStateOf("") }
+    var sortOpen by remember { mutableStateOf(false) }
+    var infoProfile by remember { mutableStateOf<Profile?>(null) }
+    var signalStyle by rememberSaveable { mutableStateOf(false) }
     var protoFilter by rememberSaveable { mutableStateOf<String?>(null) }
     val activeFilter = protoFilter?.let { name -> Protocol.entries.firstOrNull { it.name == name } }
     val visible = remember(state.profiles.entries, search, state.serverOrder, state.probeResults, activeFilter) {
@@ -457,11 +502,20 @@ internal fun ServersSheet(
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(if (ru) "Серверы" else "Servers", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                IconButton(onClick = {
-                    val next = ServerOrder.entries[(state.serverOrder.ordinal + 1) % ServerOrder.entries.size]
-                    actions.setServerOrder(next)
-                }) {
-                    Icon(painterResource(R.drawable.native_outbound_sort), contentDescription = "Sort")
+                Box {
+                    IconButton(onClick = { sortOpen = true }) {
+                        Icon(painterResource(R.drawable.native_outbound_sort), contentDescription = if (ru) "Сортировка" else "Sort")
+                    }
+                    DropdownMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
+                        ServerOrder.entries.forEach { order ->
+                            val title = when (order) {
+                                ServerOrder.DEFAULT -> if (ru) "По умолчанию" else "Default"
+                                ServerOrder.NAME -> if (ru) "По названию" else "Name"
+                                ServerOrder.LATENCY -> if (ru) "По задержке" else "Latency"
+                            }
+                            DropdownMenuItem(text = { Text(title) }, onClick = { actions.setServerOrder(order); sortOpen = false })
+                        }
+                    }
                 }
             }
             OutlinedTextField(
@@ -556,11 +610,8 @@ internal fun ServersSheet(
                                 modifier = Modifier.size(38.dp),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        region?.flag?.takeIf { it.isNotEmpty() } ?: profile.protocol.label.take(2).uppercase(),
-                                        style = if (region != null) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelMedium,
-                                        color = scheme.primary,
-                                    )
+                                    if (region != null) NativeOutboundCountryBadge(region.code, 38.dp, profile.name)
+                                    else Text(profile.protocol.label.take(2).uppercase(), color = scheme.primary)
                                 }
                             }
                             Spacer(Modifier.width(10.dp))
@@ -575,25 +626,15 @@ internal fun ServersSheet(
                             }
                             if (selected) Icon(painterResource(R.drawable.native_check), if (ru) "Выбрано" else "Selected",
                                 Modifier.size(20.dp), tint = scheme.primary)
-                            when (probe) {
-                                is ServerProbeResult.Success -> {
-                                    val tone = when {
-                                        probe.millis < 150 -> Color(0xFF4CAF50)
-                                        probe.millis < 400 -> Color(0xFFF2B84B)
-                                        else -> scheme.error
-                                    }
-                                    Surface(shape = RoundedCornerShape(10.dp), color = tone.copy(alpha = 0.15f)) {
-                                        Text(if (ru) "${probe.millis} мс" else "${probe.millis} ms", Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tone)
-                                    }
-                                }
-                                ServerProbeResult.Running -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                                ServerProbeResult.Failed -> Text(if (ru) "Сбой" else "Fail", style = MaterialTheme.typography.labelSmall, color = scheme.error)
-                                null -> Unit
-                            }
-                            IconButton(onClick = { actions.testServer(profile) }, enabled = probe != ServerProbeResult.Running) {
-                                Icon(painterResource(R.drawable.native_flash), contentDescription = "Ping", Modifier.size(20.dp), tint = scheme.primary)
-                            }
-                            IconButton(onClick = { onDismiss(); onOpenDetails(profile) }) {
+                            NativeProxyStatusIndicator(
+                                probe = probe,
+                                signalStyle = signalStyle,
+                                enabled = probe != ServerProbeResult.Running,
+                                ru = ru,
+                                onTest = { actions.testServer(profile) },
+                                onToggleStyle = { signalStyle = !signalStyle },
+                            )
+                            IconButton(onClick = { infoProfile = profile }) {
                                 Icon(painterResource(R.drawable.native_info), contentDescription = "Info", Modifier.size(20.dp), tint = scheme.onSurfaceVariant)
                             }
                         }
@@ -602,6 +643,12 @@ internal fun ServersSheet(
             }
         }
     }
+    infoProfile?.let { profile ->
+        ServerInfoDialog(profile, state.isSelected(profile), state.probeResults[profile], ru,
+            onOpenDetails = { onDismiss(); onOpenDetails(profile) },
+            onDismiss = { infoProfile = null })
+    }
+
 }
 
 /** Exact Material 3 port of hiddify-app's NativeQuickSettingsSheet. */
@@ -873,18 +920,44 @@ internal fun ProfileEditorDialog(
     var raw by rememberSaveable { mutableStateOf(profile?.link.orEmpty()) }
     var structured by rememberSaveable {
         mutableStateOf(
-            proto in setOf(Protocol.HYSTERIA, Protocol.NAIVE) &&
-                (profile == null || ProfileForm.parseHysteria(profile.link) != null || ProfileForm.parseNaive(profile.link) != null)
+            profile == null ||
+                ProfileForm.parseVetroff(profile.link) != null ||
+                ProfileForm.parseHysteria(profile.link) != null ||
+                ProfileForm.parseNaive(profile.link) != null ||
+                ProfileForm.parseSudoku(profile.link) != null ||
+                ProfileForm.parseMieru(profile.link) != null
         )
     }
+    val vtInit = remember(profile) { profile?.takeIf { it.protocol == Protocol.VETROFF }?.let { ProfileForm.parseVetroff(it.link) } }
+    var vtServers by rememberSaveable { mutableStateOf(vtInit?.servers?.joinToString("\n").orEmpty()) }
+    var vtUser by rememberSaveable { mutableStateOf(vtInit?.username.orEmpty()) }
+    var vtPass by rememberSaveable { mutableStateOf(vtInit?.password.orEmpty()) }
+    var vtTransport by rememberSaveable { mutableStateOf(vtInit?.transport ?: "h2-connect") }
+    var vtTls by rememberSaveable { mutableStateOf(vtInit?.tlsBackend ?: "auto") }
+    var vtBrowser by rememberSaveable { mutableStateOf(vtInit?.browserProfile.orEmpty()) }
+    var vtSni by rememberSaveable { mutableStateOf(vtInit?.sni.orEmpty()) }
+    var vtPin by rememberSaveable { mutableStateOf(vtInit?.pinSha256.orEmpty()) }
+    var vtBalance by rememberSaveable { mutableStateOf(vtInit?.balance ?: "failover") }
+    var vtPipeline by rememberSaveable { mutableStateOf(vtInit?.pipeline ?: "auto") }
+    var vtBond by rememberSaveable { mutableStateOf(vtInit?.bond == true) }
+    var vtBondUdp by rememberSaveable { mutableStateOf(vtInit?.bondUdp == true) }
+    var vtDiscover by rememberSaveable { mutableStateOf(vtInit?.discover == true) }
+    var vtH3Fallback by rememberSaveable { mutableStateOf(vtInit?.h3Fallback == "h2") }
+    var vtPadding by rememberSaveable { mutableStateOf(vtInit?.padding == true) }
+    var vtAdaptivePadding by rememberSaveable { mutableStateOf(vtInit?.adaptivePadding == true) }
+    var vtAdaptiveFrag by rememberSaveable { mutableStateOf(vtInit?.adaptiveFragmentation == true) }
+    var vtTrafficShaping by rememberSaveable { mutableStateOf(vtInit?.trafficShaping == true) }
+
     val hyInit = remember(profile) { profile?.takeIf { it.protocol == Protocol.HYSTERIA }?.let { ProfileForm.parseHysteria(it.link) } }
     var hyHost by rememberSaveable { mutableStateOf(hyInit?.host.orEmpty()) }
     var hyPort by rememberSaveable { mutableStateOf(hyInit?.port?.toString() ?: "443") }
+    var hyMport by rememberSaveable { mutableStateOf(hyInit?.mport.orEmpty()) }
     var hyAuth by rememberSaveable { mutableStateOf(hyInit?.auth.orEmpty()) }
     var hySni by rememberSaveable { mutableStateOf(hyInit?.sni.orEmpty()) }
     var hyObfs by rememberSaveable { mutableStateOf(hyInit?.obfs.orEmpty()) }
     var hyObfsPass by rememberSaveable { mutableStateOf(hyInit?.obfsPassword.orEmpty()) }
     var hyPin by rememberSaveable { mutableStateOf(hyInit?.pinSha256.orEmpty()) }
+    var hyEch by rememberSaveable { mutableStateOf(hyInit?.ech.orEmpty()) }
     var hyInsecure by rememberSaveable { mutableStateOf(hyInit?.insecure == true) }
 
     val naiveInit = remember(profile) { profile?.takeIf { it.protocol == Protocol.NAIVE }?.let { ProfileForm.parseNaive(it.link) } }
@@ -894,6 +967,38 @@ internal fun ProfileEditorDialog(
     var naiveUser by rememberSaveable { mutableStateOf(naiveInit?.username.orEmpty()) }
     var naiveSni by rememberSaveable { mutableStateOf(naiveInit?.sni.orEmpty()) }
     var naivePass by rememberSaveable { mutableStateOf(naiveInit?.password.orEmpty()) }
+
+    val sudokuInit = remember(profile) { profile?.takeIf { it.protocol == Protocol.SUDOKU }?.let { ProfileForm.parseSudoku(it.link) } }
+    var suHost by rememberSaveable { mutableStateOf(sudokuInit?.host.orEmpty()) }
+    var suPort by rememberSaveable { mutableStateOf(sudokuInit?.port?.toString() ?: "8080") }
+    var suKey by rememberSaveable { mutableStateOf(sudokuInit?.key.orEmpty()) }
+    var suAead by rememberSaveable { mutableStateOf(sudokuInit?.aead ?: "chacha20-poly1305") }
+    var suAscii by rememberSaveable { mutableStateOf(sudokuInit?.ascii ?: "entropy") }
+    var suPacked by rememberSaveable { mutableStateOf(sudokuInit?.packedDownlink == true) }
+    var suDisableMask by rememberSaveable { mutableStateOf(sudokuInit?.disableHttpMask == true) }
+    var suMaskMode by rememberSaveable { mutableStateOf(sudokuInit?.httpMaskMode ?: "ws") }
+    var suMaskTls by rememberSaveable { mutableStateOf(sudokuInit?.httpMaskTls == true) }
+    var suMaskHost by rememberSaveable { mutableStateOf(sudokuInit?.httpMaskHost.orEmpty()) }
+    var suMaskMux by rememberSaveable { mutableStateOf(sudokuInit?.httpMaskMux.orEmpty()) }
+    var suMaskPath by rememberSaveable { mutableStateOf(sudokuInit?.httpMaskPath.orEmpty()) }
+    var suCustomTable by rememberSaveable { mutableStateOf(sudokuInit?.customTable.orEmpty()) }
+    var suCustomTables by rememberSaveable { mutableStateOf(sudokuInit?.customTables?.joinToString(", ").orEmpty()) }
+
+    val mieruInit = remember(profile) { profile?.takeIf { it.protocol == Protocol.MIERU }?.let { ProfileForm.parseMieru(it.link) } }
+    var miHost by rememberSaveable { mutableStateOf(mieruInit?.host.orEmpty()) }
+    var miIsDomain by rememberSaveable { mutableStateOf(mieruInit?.isDomain == true) }
+    var miPort by rememberSaveable { mutableStateOf(mieruInit?.portRange?.ifBlank { null } ?: mieruInit?.port?.toString() ?: "2012") }
+    var miTransport by rememberSaveable { mutableStateOf(mieruInit?.transport ?: "TCP") }
+    var miUser by rememberSaveable { mutableStateOf(mieruInit?.username.orEmpty()) }
+    var miPass by rememberSaveable { mutableStateOf(mieruInit?.password.orEmpty()) }
+    var miMtu by rememberSaveable { mutableStateOf(mieruInit?.mtu?.toString() ?: "1400") }
+    var miMux by rememberSaveable { mutableStateOf(mieruInit?.multiplexing ?: "MULTIPLEXING_LOW") }
+    var miHandshake by rememberSaveable { mutableStateOf(mieruInit?.handshakeMode ?: "HANDSHAKE_STANDARD") }
+    var miTcpFrag by rememberSaveable { mutableStateOf(mieruInit?.tcpFragment == true) }
+    var miTcpFragTarget by rememberSaveable { mutableStateOf(mieruInit?.tcpFragmentTarget.orEmpty()) }
+    var miLowEntropy by rememberSaveable { mutableStateOf(mieruInit?.lowEntropyMode.orEmpty()) }
+    var miNonceType by rememberSaveable { mutableStateOf(mieruInit?.nonceType.orEmpty()) }
+
     var err by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -907,20 +1012,113 @@ internal fun ProfileEditorDialog(
                         FilterChip(selected = proto == p, onClick = { protoName = p.name; err = null }, label = { Text(p.label) })
                     }
                 }
-                if (proto == Protocol.HYSTERIA || proto == Protocol.NAIVE) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = structured, onCheckedChange = { structured = it })
-                        Text(if (ru) "Конструктор по полям" else "Structured fields", style = MaterialTheme.typography.bodyMedium)
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = structured, onCheckedChange = { structured = it })
+                    Text(if (ru) "Конструктор по полям" else "Structured fields", style = MaterialTheme.typography.bodyMedium)
                 }
-                if (proto == Protocol.HYSTERIA && structured) {
+                if (proto == Protocol.VETROFF && structured) {
+                    OutlinedTextField(
+                        vtServers, { vtServers = it }, Modifier.fillMaxWidth(),
+                        label = { Text(if (ru) "Серверы https://host:port (по строке)" else "Servers https://host:port (one per line)") },
+                        maxLines = 4,
+                    )
+                    OutlinedTextField(vtUser, { vtUser = it }, Modifier.fillMaxWidth(), label = { Text("Username") }, singleLine = true)
+                    OutlinedTextField(vtPass, { vtPass = it }, Modifier.fillMaxWidth(), label = { Text("Password") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
+                    Text(if (ru) "Транспорт (VetroffProxy v0.1.7)" else "Transport (VetroffProxy v0.1.7)", style = MaterialTheme.typography.labelMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (t in ProtocolOptions.VETROFF_TRANSPORTS) {
+                            FilterChip(selected = vtTransport == t, onClick = { vtTransport = t }, label = { Text(t) })
+                        }
+                    }
+                    Text("TLS backend", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (b in ProtocolOptions.VETROFF_TLS_BACKENDS) {
+                            FilterChip(selected = vtTls == b, onClick = { vtTls = b }, label = { Text(b) })
+                        }
+                    }
+                    Text(if (ru) "Профиль браузера (NSS v2)" else "Browser profile (NSS v2)", style = MaterialTheme.typography.labelMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (bp in ProtocolOptions.VETROFF_BROWSER_PROFILES) {
+                            FilterChip(selected = vtBrowser == bp, onClick = { vtBrowser = bp }, label = { Text(bp.ifBlank { "off" }) })
+                        }
+                    }
+                    OutlinedTextField(vtSni, { vtSni = it }, Modifier.fillMaxWidth(), label = { Text("SNI") }, singleLine = true)
+                    OutlinedTextField(vtPin, { vtPin = it }, Modifier.fillMaxWidth(), label = { Text("SPKI Pin (pin_sha256)") }, singleLine = true)
+                    val isVat = vtTransport == "vat"
+                    if (!isVat) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = vtBond, onCheckedChange = { vtBond = it })
+                            Text("Bond", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (vtBond) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = vtBondUdp, onCheckedChange = { vtBondUdp = it })
+                                Text("Bond UDP (v0.1.7)", style = MaterialTheme.typography.bodyMedium)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = vtDiscover, onCheckedChange = { vtDiscover = it })
+                                Text("Discover", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        if (vtTransport == "h3-connect" || vtTransport == "h3-post") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = vtH3Fallback, onCheckedChange = { vtH3Fallback = it })
+                                Text("H3 → H2 fallback", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = vtPadding, onCheckedChange = { vtPadding = it })
+                            Text("Padding", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = vtAdaptivePadding, onCheckedChange = { vtAdaptivePadding = it })
+                            Text("Adaptive Padding", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (vtAdaptivePadding) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = vtAdaptiveFrag, onCheckedChange = { vtAdaptiveFrag = it })
+                                Text("Adaptive Fragmentation", style = MaterialTheme.typography.bodyMedium)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = vtTrafficShaping, onCheckedChange = { vtTrafficShaping = it })
+                                Text("Traffic Shaping", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = vtDiscover, onCheckedChange = { vtDiscover = it })
+                            Text("VAT Discover", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    Text("Balance", style = MaterialTheme.typography.labelMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (b in ProtocolOptions.VETROFF_BALANCES) {
+                            FilterChip(selected = vtBalance == b, onClick = { vtBalance = b }, label = { Text(b) })
+                        }
+                    }
+                    Text("Pipeline", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (pl in ProtocolOptions.VETROFF_PIPELINES) {
+                            FilterChip(selected = vtPipeline == pl, onClick = { vtPipeline = pl }, label = { Text(pl) })
+                        }
+                    }
+                } else if (proto == Protocol.HYSTERIA && structured) {
                     OutlinedTextField(hyHost, { hyHost = it }, Modifier.fillMaxWidth(), label = { Text("Host / IP") }, singleLine = true)
                     OutlinedTextField(hyPort, { hyPort = it }, Modifier.fillMaxWidth(), label = { Text("Port") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    OutlinedTextField(hyMport, { hyMport = it }, Modifier.fillMaxWidth(), label = { Text("Port hopping (mport, e.g. 20000-50000)") }, singleLine = true)
                     OutlinedTextField(hyAuth, { hyAuth = it }, Modifier.fillMaxWidth(), label = { Text("Auth password") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
                     OutlinedTextField(hySni, { hySni = it }, Modifier.fillMaxWidth(), label = { Text("SNI") }, singleLine = true)
-                    OutlinedTextField(hyObfs, { hyObfs = it }, Modifier.fillMaxWidth(), label = { Text("Obfs (salamander)") }, singleLine = true)
-                    OutlinedTextField(hyObfsPass, { hyObfsPass = it }, Modifier.fillMaxWidth(), label = { Text("Obfs password") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
+                    Text("Obfs (Hysteria2 v2.14)", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (o in ProtocolOptions.HYSTERIA_OBFS) {
+                            FilterChip(selected = hyObfs == o, onClick = { hyObfs = o }, label = { Text(o.ifBlank { "off" }) })
+                        }
+                    }
+                    if (hyObfs.isNotBlank()) {
+                        OutlinedTextField(hyObfsPass, { hyObfsPass = it }, Modifier.fillMaxWidth(), label = { Text("Obfs password") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
+                    }
                     OutlinedTextField(hyPin, { hyPin = it }, Modifier.fillMaxWidth(), label = { Text("pinSHA256") }, singleLine = true)
+                    OutlinedTextField(hyEch, { hyEch = it }, Modifier.fillMaxWidth(), label = { Text("ECH (base64 config list)") }, singleLine = true)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = hyInsecure, onCheckedChange = { hyInsecure = it })
                         Text("insecure", style = MaterialTheme.typography.bodyMedium)
@@ -935,6 +1133,98 @@ internal fun ProfileEditorDialog(
                     OutlinedTextField(naiveSni, { naiveSni = it }, Modifier.fillMaxWidth(), label = { Text("SNI") }, singleLine = true)
                     OutlinedTextField(naiveUser, { naiveUser = it }, Modifier.fillMaxWidth(), label = { Text("Username") }, singleLine = true)
                     OutlinedTextField(naivePass, { naivePass = it }, Modifier.fillMaxWidth(), label = { Text("Password") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
+                } else if (proto == Protocol.SUDOKU && structured) {
+                    OutlinedTextField(suHost, { suHost = it }, Modifier.fillMaxWidth(), label = { Text("Host / IP") }, singleLine = true)
+                    OutlinedTextField(suPort, { suPort = it }, Modifier.fillMaxWidth(), label = { Text("Port") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    OutlinedTextField(suKey, { suKey = it }, Modifier.fillMaxWidth(), label = { Text("Key") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
+                    Text("AEAD", style = MaterialTheme.typography.labelMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (m in ProtocolOptions.SUDOKU_AEAD) {
+                            FilterChip(selected = suAead == m, onClick = { suAead = m }, label = { Text(m) })
+                        }
+                    }
+                    Text("ASCII", style = MaterialTheme.typography.labelMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (m in ProtocolOptions.SUDOKU_ASCII) {
+                            FilterChip(selected = suAscii == m, onClick = { suAscii = m }, label = { Text(m) })
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = suPacked, onCheckedChange = { suPacked = it })
+                        Text(if (ru) "Packed downlink (экономия трафика)" else "Packed downlink", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = !suDisableMask, onCheckedChange = { suDisableMask = !it })
+                        Text("HTTPMask", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (!suDisableMask) {
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (m in ProtocolOptions.SUDOKU_HTTPMASK_MODES) {
+                                FilterChip(selected = suMaskMode == m, onClick = { suMaskMode = m }, label = { Text(m) })
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = suMaskTls, onCheckedChange = { suMaskTls = it })
+                            Text("HTTPMask TLS (HTTPS)", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Text("Mux", style = MaterialTheme.typography.labelMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (m in ProtocolOptions.SUDOKU_HTTPMASK_MUX) {
+                                FilterChip(selected = suMaskMux == m, onClick = { suMaskMux = m }, label = { Text(m.ifBlank { "off" }) })
+                            }
+                        }
+                        OutlinedTextField(suMaskHost, { suMaskHost = it }, Modifier.fillMaxWidth(), label = { Text("HTTPMask Host / SNI") }, singleLine = true)
+                        OutlinedTextField(suMaskPath, { suMaskPath = it }, Modifier.fillMaxWidth(), label = { Text("HTTPMask Path root") }, singleLine = true)
+                    }
+                    OutlinedTextField(suCustomTable, { suCustomTable = it }, Modifier.fillMaxWidth(), label = { Text("Custom table (t, optional)") }, singleLine = true)
+                    OutlinedTextField(suCustomTables, { suCustomTables = it }, Modifier.fillMaxWidth(), label = { Text("Custom tables rotation (ts, comma-separated)") }, singleLine = true)
+                } else if (proto == Protocol.MIERU && structured) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = !miIsDomain, onClick = { miIsDomain = false }, label = { Text("IP") })
+                        FilterChip(selected = miIsDomain, onClick = { miIsDomain = true }, label = { Text("Domain") })
+                        FilterChip(selected = miTransport == "TCP", onClick = { miTransport = "TCP" }, label = { Text("TCP") })
+                        FilterChip(selected = miTransport == "UDP", onClick = { miTransport = "UDP" }, label = { Text("UDP") })
+                    }
+                    OutlinedTextField(miHost, { miHost = it }, Modifier.fillMaxWidth(), label = { Text(if (miIsDomain) "Domain" else "IP address") }, singleLine = true)
+                    OutlinedTextField(miPort, { miPort = it }, Modifier.fillMaxWidth(), label = { Text(if (ru) "Порт или диапазон (2012-2022)" else "Port or range (2012-2022)") }, singleLine = true)
+                    OutlinedTextField(miUser, { miUser = it }, Modifier.fillMaxWidth(), label = { Text("Username") }, singleLine = true)
+                    OutlinedTextField(miPass, { miPass = it }, Modifier.fillMaxWidth(), label = { Text("Password") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
+                    OutlinedTextField(miMtu, { miMtu = it }, Modifier.fillMaxWidth(), label = { Text("MTU (1280–1400)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    Text("Multiplexing", style = MaterialTheme.typography.labelMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (lvl in ProtocolOptions.MIERU_MULTIPLEXING) {
+                            FilterChip(selected = miMux == lvl, onClick = { miMux = lvl }, label = { Text(lvl.removePrefix("MULTIPLEXING_")) })
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = miHandshake == "HANDSHAKE_STANDARD", onClick = { miHandshake = "HANDSHAKE_STANDARD" }, label = { Text("Standard") })
+                        FilterChip(selected = miHandshake == "HANDSHAKE_NO_WAIT", onClick = { miHandshake = "HANDSHAKE_NO_WAIT" }, label = { Text("0-RTT") })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = miTcpFrag, onCheckedChange = { miTcpFrag = it })
+                        Text("TCP Fragment (Mieru 3.41)", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (miTcpFrag) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(selected = miTcpFragTarget.isBlank(), onClick = { miTcpFragTarget = "" }, label = { Text("Auto") })
+                            FilterChip(selected = miTcpFragTarget == "TCP_FRAGMENT_TARGET_SESSION", onClick = { miTcpFragTarget = "TCP_FRAGMENT_TARGET_SESSION" }, label = { Text("Session") })
+                            FilterChip(selected = miTcpFragTarget == "TCP_FRAGMENT_TARGET_FIRST_WRITE", onClick = { miTcpFragTarget = "TCP_FRAGMENT_TARGET_FIRST_WRITE" }, label = { Text("FirstWrite") })
+                        }
+                    }
+                    Text("Low Entropy", style = MaterialTheme.typography.labelMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = miLowEntropy.isBlank(), onClick = { miLowEntropy = "" }, label = { Text("Auto") })
+                        for (m in ProtocolOptions.MIERU_LOW_ENTROPY_MODES) {
+                            FilterChip(selected = miLowEntropy == m, onClick = { miLowEntropy = m }, label = { Text(m.removePrefix("LOW_ENTROPY_MODE_")) })
+                        }
+                    }
+                    Text("Nonce", style = MaterialTheme.typography.labelMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = miNonceType.isBlank(), onClick = { miNonceType = "" }, label = { Text("Auto") })
+                        for (n in ProtocolOptions.MIERU_NONCE_TYPES) {
+                            FilterChip(selected = miNonceType == n, onClick = { miNonceType = n }, label = { Text(n.removePrefix("NONCE_TYPE_")) })
+                        }
+                    }
                 } else {
                     OutlinedTextField(
                         raw, { raw = it; err = null }, Modifier.fillMaxWidth(),
@@ -957,12 +1247,50 @@ internal fun ProfileEditorDialog(
             NativeTextButton(onClick = {
                 val title = name.trim().ifEmpty { proto.label }
                 val built = when {
+                    proto == Protocol.VETROFF && structured -> {
+                        val list = vtServers.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                        if (list.isEmpty() || vtUser.isBlank() || vtPass.isBlank()) null
+                        else runCatching {
+                            ProfileForm.buildVetroff(
+                                ProfileForm.VetroffFields(
+                                    servers = list,
+                                    username = vtUser,
+                                    password = vtPass,
+                                    transport = vtTransport,
+                                    tlsBackend = vtTls,
+                                    sni = vtSni.trim(),
+                                    pinSha256 = vtPin.trim(),
+                                    balance = vtBalance,
+                                    pipeline = vtPipeline,
+                                    bond = vtBond || vtTransport == "vat",
+                                    bondUdp = vtBondUdp,
+                                    discover = vtDiscover,
+                                    h3Fallback = if (vtH3Fallback) "h2" else "",
+                                    padding = vtPadding,
+                                    adaptivePadding = vtAdaptivePadding,
+                                    adaptiveFragmentation = vtAdaptiveFrag,
+                                    trafficShaping = vtTrafficShaping,
+                                    protocolPolicy = vtInit?.protocolPolicy.orEmpty(),
+                                    xhttpPath = vtInit?.xhttpPath.orEmpty(),
+                                    xhttpHost = vtInit?.xhttpHost.orEmpty(),
+                                    timingJitter = vtInit?.timingJitter.orEmpty(),
+                                    browserProfile = vtBrowser,
+                                    version = if (vtBrowser.isNotBlank() || !vtInit?.realityJson.isNullOrBlank()) 2 else 1,
+                                    security = vtInit?.security.orEmpty(),
+                                    realityJson = vtInit?.realityJson.orEmpty(),
+                                    probeKey = vtInit?.probeKey.orEmpty(),
+                                    connectTimeout = vtInit?.connectTimeout.orEmpty(),
+                                    attemptTimeout = vtInit?.attemptTimeout.orEmpty(),
+                                )
+                            )
+                        }.getOrNull()
+                    }
                     proto == Protocol.HYSTERIA && structured -> {
                         val port = hyPort.trim().toIntOrNull()
                         if (hyHost.isBlank() || port == null || port !in 1..65535) null
                         else runCatching {
                             ProfileForm.buildHysteria(
-                                ProfileForm.HysteriaFields(hyHost.trim(), port, hyAuth, hySni.trim(), hyObfs.trim(), hyObfsPass, hyPin.trim(), hyInsecure),
+                                ProfileForm.HysteriaFields(hyHost.trim(), port, hyAuth, hySni.trim(), hyObfs.trim(), hyObfsPass, hyPin.trim(), hyEch.trim(), hyInsecure, hyMport.trim()),
                                 title,
                             )
                         }.getOrNull()
@@ -974,6 +1302,59 @@ internal fun ProfileEditorDialog(
                             ProfileForm.buildNaive(
                                 ProfileForm.NaiveFields(if (naiveQuic) "naive+quic" else "naive+https", naiveHost.trim(), port, naiveUser, naivePass, naiveSni.trim()),
                                 title,
+                            )
+                        }.getOrNull()
+                    }
+                    proto == Protocol.SUDOKU && structured -> {
+                        val port = suPort.trim().toIntOrNull()
+                        if (suHost.isBlank() || suKey.isBlank() || port == null || port !in 1..65535) null
+                        else runCatching {
+                            ProfileForm.buildSudoku(
+                                ProfileForm.SudokuFields(
+                                    host = suHost.trim(),
+                                    port = port,
+                                    key = suKey.trim(),
+                                    aead = suAead,
+                                    ascii = suAscii,
+                                    packedDownlink = suPacked,
+                                    disableHttpMask = suDisableMask,
+                                    httpMaskMode = suMaskMode,
+                                    httpMaskTls = suMaskTls,
+                                    httpMaskHost = suMaskHost.trim(),
+                                    httpMaskMux = suMaskMux,
+                                    httpMaskPath = suMaskPath.trim(),
+                                    customTable = suCustomTable.trim(),
+                                    customTables = suCustomTables.split(',').map { it.trim() }.filter { it.isNotEmpty() },
+                                ),
+                                title,
+                            )
+                        }.getOrNull()
+                    }
+                    proto == Protocol.MIERU && structured -> {
+                        val portStr = miPort.trim()
+                        val singlePort = portStr.toIntOrNull()
+                        val isRange = '-' in portStr && singlePort == null
+                        val mtu = miMtu.trim().toIntOrNull() ?: 1400
+                        if (miHost.isBlank() || miUser.isBlank() || miPass.isBlank() || (!isRange && (singlePort == null || singlePort !in 1..65535))) null
+                        else runCatching {
+                            ProfileForm.buildMieru(
+                                ProfileForm.MieruFields(
+                                    profileName = mieruInit?.profileName ?: "default",
+                                    host = miHost.trim(),
+                                    isDomain = miIsDomain,
+                                    port = singlePort ?: 2012,
+                                    portRange = if (isRange) portStr else "",
+                                    transport = miTransport,
+                                    username = miUser,
+                                    password = miPass,
+                                    mtu = mtu.coerceIn(1280, 1400),
+                                    multiplexing = miMux,
+                                    handshakeMode = miHandshake,
+                                    tcpFragment = miTcpFrag,
+                                    tcpFragmentTarget = if (miTcpFrag) miTcpFragTarget else "",
+                                    lowEntropyMode = miLowEntropy,
+                                    nonceType = miNonceType,
+                                )
                             )
                         }.getOrNull()
                     }

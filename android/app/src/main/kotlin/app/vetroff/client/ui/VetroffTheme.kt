@@ -232,7 +232,10 @@ internal fun VetroffTheme(
             extraLarge = RoundedCornerShape(32.dp),
         ),
     ) {
-        CompositionLocalProvider(LocalVetroffMotionEnabled provides motionEnabled) {
+        CompositionLocalProvider(
+            LocalVetroffMotionEnabled provides motionEnabled,
+            androidx.compose.foundation.LocalOverscrollFactory provides null,
+        ) {
             content()
         }
     }

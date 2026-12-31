@@ -3,9 +3,15 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-: "${sdk:?Set ANDROID_HOME to an Android SDK with platform 35 and build-tools 35.0.0}"
-build_tools="$sdk/build-tools/35.0.0"
-ndk="${ANDROID_NDK_HOME:-$sdk/ndk/29.0.14206865}"
+: "${sdk:?Set ANDROID_HOME to an Android SDK with platform 37.2 and build-tools 37.0.0}"
+build_tools="$sdk/build-tools/37.0.0"
+if [[ ! -d "$build_tools" ]]; then
+    build_tools="$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+fi
+ndk="${ANDROID_NDK_HOME:-$sdk/ndk/30.0.16248370}"
+if [[ ! -d "$ndk" ]]; then
+    ndk="$(find "$sdk/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1)"
+fi
 app_dir="$root/android/app"
 out="$root/build"
 mkdir -p "$out"

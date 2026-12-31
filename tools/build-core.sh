@@ -4,8 +4,8 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="${1:-$root/build/vetroff-core.jar}"
 cache="$root/build/tooling"
-json="$cache/json-20250107.jar"
-json_sha=85d4c1ab192d3117fd02c7fff1ec0fe63ade45cf56def7fe950ef060cf06e99f
+json="$cache/json-20261213.jar"
+json_sha=a7c05b8479650a14f0cd84efc117682b942d911306960c078f4c4d2cfec31a5c
 verify_sha256() {
     local expected="$1" file="$2" actual
     if command -v shasum >/dev/null 2>&1; then
@@ -21,7 +21,7 @@ if [[ ! -f "$json" ]] || ! verify_sha256 "$json_sha" "$json"; then
     download="$(mktemp "$cache/json.XXXXXXXX")"
     trap 'rm -f "$download"' EXIT
     curl -fsSL --retry 5 --retry-max-time 180 -o "$download" \
-        "https://repo.maven.apache.org/maven2/org/json/json/20250107/json-20250107.jar"
+        "https://repo.maven.apache.org/maven2/org/json/json/20261213/json-20261213.jar"
     verify_sha256 "$json_sha" "$download"
     mv "$download" "$json"
 fi

@@ -2,9 +2,9 @@
 set -euo pipefail
 
 cache="$1"
-version=3.5.4
+version=3.6.0
 jar="$cache/zxing-core-$version.jar"
-sha256=71de5d89341b5fcf5dd89da7f44e84d825d0e084cdf3ec77c9abe26b0f0ceb13
+sha256=79f35eddfe9d72b3a0c84324a712d6fd4c14263e34cff15cb2ab1f3fad6e5392
 verify_sha256() {
     local expected="$1" file="$2" actual
     if command -v shasum >/dev/null 2>&1; then

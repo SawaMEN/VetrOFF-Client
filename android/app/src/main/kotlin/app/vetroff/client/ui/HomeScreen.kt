@@ -379,11 +379,7 @@ private fun HomeProfileTile(
         ) {
             if (subscription != null) {
                 IconButton(onClick = onRefresh, enabled = !busy) {
-                    Icon(
-                        painterResource(R.drawable.native_refresh),
-                        contentDescription = if (ru) "Обновить подписку" else "Refresh subscription",
-                        tint = scheme.primary,
-                    )
+                    NativeRefreshMotionIcon(if (busy) RefreshPhase.UPDATING else null)
                 }
             }
             Column(
@@ -688,11 +684,8 @@ private fun HomeActiveServerFooter(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     if (automatic) Icon(painterResource(R.drawable.privacy_auto), null, tint = colors.primary)
-                    else Text(
-                        region?.flag?.takeIf { it.isNotEmpty() } ?: profile.protocol.label.take(2).uppercase(),
-                        style = if (region != null) MaterialTheme.typography.titleLarge else MaterialTheme.typography.labelLarge,
-                        color = colors.primary,
-                    )
+                    else if (region != null) NativeOutboundCountryBadge(region.code, 46.dp, profile.name)
+                    else Text(profile.protocol.label.take(2).uppercase(), color = colors.primary)
                 }
             }
             Spacer(Modifier.width(12.dp))

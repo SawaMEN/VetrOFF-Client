@@ -2,8 +2,8 @@
 set -euo pipefail
 
 cache="$1"
-version=2.0.21
-sha256=0352c0a45bd22f80f6b26e485cd04da8047baa5de54865281fb9f89a4a7bcf2a
+version=2.5.0
+sha256=eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27
 
 if [[ -n "${VETROFF_KOTLIN_HOME:-}" ]]; then
     test -x "$VETROFF_KOTLIN_HOME/bin/kotlinc"

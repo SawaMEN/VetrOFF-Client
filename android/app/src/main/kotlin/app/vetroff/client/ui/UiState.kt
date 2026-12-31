@@ -85,8 +85,8 @@ internal data class ShareTarget(
 internal data class ConnectionChoice(val profile: Profile, val automatic: Boolean)
 
 internal data class VetroffUiState(
-    val versionName: String = "1.0.0",
-    val versionCode: Long = 40L,
+    val versionName: String = "1.1.0",
+    val versionCode: Long = 42L,
     val profiles: Profiles = Profiles(),
     val status: ConnectionStatus = ConnectionStatus.IDLE,
     val launching: Boolean = false,
@@ -168,13 +168,42 @@ internal interface VetroffActions {
     fun updateProfileDns(profile: Profile, dns4: String?, dns6: String?)
     fun updateProfileTls(profile: Profile, sni: String?, pin: String?)
     fun updateProfileBandwidth(profile: Profile, upMbps: Int?, downMbps: Int?)
+    fun updateProfileHysteriaOptions(
+        profile: Profile,
+        fastOpen: Boolean,
+        lazy: Boolean,
+        hopIntervalSec: Int?,
+        disablePmtud: Boolean,
+        congestion: String?,
+        bbrProfile: String?,
+        disableChromeParrot: Boolean,
+        disableLossComp: Boolean,
+    )
+    fun updateProfileNaiveOptions(
+        profile: Profile,
+        concurrency: Int?,
+        noPostQuantum: Boolean,
+        extraHeaders: String?,
+        hostResolverRules: String?,
+        tunnelTimeoutSec: Int?,
+        idleTimeoutSec: Int?,
+    )
+    fun updateProfileMieruOptions(
+        profile: Profile,
+        multiplexing: String?,
+        handshakeMode: String?,
+        tcpFragment: Boolean?,
+        tcpFragmentTarget: String?,
+        lowEntropyMode: String?,
+        nonceType: String?,
+    )
     fun importFromClipboard()
     fun importFromFile()
     fun launchQrScanner()
     fun importRawText(raw: String)
     fun confirmImportPreview()
     fun dismissImportPreview()
-    fun addSubscription(name: String, url: String)
+    fun addSubscription(name: String, url: String, autoRefresh: Boolean, interval: SubscriptionInterval)
     fun refreshSubscription(subscription: Subscription)
     fun refreshAllSubscriptions()
     fun toggleSubscriptionAutoRefresh(subscription: Subscription)
@@ -216,6 +245,9 @@ internal interface VetroffActions {
     fun restoreAppRoutingBackup()
     fun exportSettingsBackup(includeSecrets: Boolean)
     fun importSettingsBackup()
+    fun exportSettingsToClipboard(includeSecrets: Boolean)
+    fun importSettingsFromClipboard()
+    fun openBatterySettings()
     fun resetAllSettings()
     fun inspect(kind: Inspection)
     fun clearCheckHistory()
