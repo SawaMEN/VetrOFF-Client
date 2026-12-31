@@ -60,7 +60,7 @@ class TunnelConfigProvider : ContentProvider() {
             return next.takeIf {
                 it.settings.autoBalance && it.profile.id == id &&
                     it.profile.subscription == current.profile.subscription && it.chainExit == current.chainExit &&
-                    it.include == current.include && it.apps == current.apps && it.excludedRoutes == current.excludedRoutes &&
+                    it.include == current.include && it.apps.toSet() == current.apps.toSet() && it.excludedRoutes == current.excludedRoutes &&
                     it.dnsFilterRules == current.dnsFilterRules && it.lanConfig == current.lanConfig
             }
         }

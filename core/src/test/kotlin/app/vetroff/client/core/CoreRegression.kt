@@ -1,6 +1,7 @@
 package app.vetroff.client.core
 
 fun main() {
+    appRoutingRegression()
     connectionInfoRegression()
     foregroundPingRegression()
     probeQueueRegression()

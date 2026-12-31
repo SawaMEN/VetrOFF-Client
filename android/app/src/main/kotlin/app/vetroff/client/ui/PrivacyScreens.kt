@@ -61,8 +61,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import app.vetroff.client.AppLocale
-import app.vetroff.client.AppRouting
-import app.vetroff.client.AppRoutingMode
+import app.vetroff.client.core.AppPath
+import app.vetroff.client.core.AppRouting
+import app.vetroff.client.core.AppRoutingMode
 import app.vetroff.client.R
 import app.vetroff.client.core.DnsFilterPolicy
 import app.vetroff.client.core.RouteExclusions
@@ -181,7 +182,7 @@ internal fun PrivacyOverviewScreen(
             Spacer(Modifier.height(16.dp))
             Card(Modifier.fillMaxWidth()) {
                 NativeSwitchRow(if (ru) "Только TCP" else "TCP only",
-                    if (ru) "Отключить UDP в VetroffProxy" else "Disable UDP in VetroffProxy",
+                    if (ru) "VetroffProxy передаст DNS через TCP. Другой UDP отключится." else "VetroffProxy forwards DNS over TCP and disables other UDP traffic.",
                     R.drawable.privacy_security_filled, settings.vetroffTcpOnly, changeRules) {
                     actions.saveTunnelSettings(settings.copy(vetroffTcpOnly = it))
                 }
@@ -416,6 +417,12 @@ private fun PrivacyFeature(icon: Int, title: String, detail: String, open: (() -
 
 @Composable
 internal fun PrivacyPending(state: VetroffUiState, actions: VetroffActions, ru: Boolean) {
+    if (state.lockdown) {
+        Text(if (ru) "В Android включена блокировка без VPN. Приложения в обход VPN могут остаться без сети."
+            else "Android blocks connections without VPN. Apps outside the VPN may lose network access.",
+            Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodyMedium)
+    }
     if (!state.privacyPending) return
     Text(if (ru) "Изменения сохранены и вступят в силу при следующем подключении."
         else "Changes saved. They will apply on the next connection.",
@@ -426,8 +433,24 @@ internal fun PrivacyPending(state: VetroffUiState, actions: VetroffActions, ru: 
     }
 }
 
+private fun appPathLabel(path: AppPath, ru: Boolean) = when (path) {
+    AppPath.VPN -> if (ru) "через VPN" else "via VPN"
+    AppPath.DIRECT -> if (ru) "в обход VPN" else "outside VPN"
+    AppPath.BLOCKED -> if (ru) "без сети из-за блокировки Android" else "blocked by Android lockdown"
+}
+
+private fun VetroffUiState.appRouteLabel(uid: Int, savedVpn: Boolean, ru: Boolean): String {
+    val current = session?.let { route?.apps?.path(uid, lockdown) }
+    val saved = if (savedVpn) AppPath.VPN else if (lockdown) AppPath.BLOCKED else AppPath.DIRECT
+    if (current == null) return (if (ru) "Правило · " else "Rule · ") + appPathLabel(saved, ru)
+    val label = (if (ru) "Сейчас · " else "Now · ") + appPathLabel(current, ru)
+    if (current == saved) return label
+    return label + (if (ru) "\nПосле подключения · " else "\nOn next connection · ") + appPathLabel(saved, ru)
+}
+
 private data class InstalledAppItem(
     val pkg: String,
+    val uid: Int,
     val label: String,
     val system: Boolean,
     val launcher: Boolean,
@@ -470,7 +493,7 @@ internal fun PerAppScreen(
                     val sys = info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
                     val title = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(info.packageName)
                     val icon = runCatching { pm.getApplicationIcon(info).toSmallBitmap() }.getOrNull()
-                    InstalledAppItem(info.packageName, title, sys, info.packageName in launcherPkgs, icon)
+                    InstalledAppItem(info.packageName, info.uid, title, sys, info.packageName in launcherPkgs, icon)
                 }.sortedBy { it.label.lowercase() }
         }
     }
@@ -607,96 +630,132 @@ internal fun RegionalAppsScreen(
     val context = LocalContext.current
     val ru = AppLocale.isRussian(context)
     val catalogue = remember(context) { RegionalCatalogueLoader.load(context) }
-    val installed = remember(context) {
-        runCatching { context.packageManager.getInstalledApplications(0).mapTo(mutableSetOf()) { it.packageName } }.getOrDefault(emptySet())
+    val routing = state.appRouting
+    var installed by remember { mutableStateOf<Map<String, ApplicationInfo>?>(null) }
+    LaunchedEffect(context) {
+        installed = withContext(Dispatchers.IO) {
+            try {
+                context.packageManager.getInstalledApplications(0).associateBy { it.packageName }
+            } catch (_: SecurityException) {
+                emptyMap()
+            }
+        }
     }
-    val detectedRu = remember(catalogue, installed) { catalogue.ruBypassPackages.filter { it in installed } }
-    val detectedServices = remember(catalogue, installed) {
+    val apps = installed.orEmpty()
+    val detectedRu = remember(catalogue, apps) {
+        catalogue.ruBypassPackages.mapNotNull { apps[it] }.map { info ->
+            info to runCatching { info.loadLabel(context.packageManager).toString() }.getOrDefault(info.packageName)
+        }.sortedBy { it.second.lowercase() }
+    }
+    val detectedServices = remember(catalogue, apps) {
         catalogue.proxyServices.mapNotNull { svc ->
-            val found = svc.packages.filter { it in installed }
+            val found = svc.packages.filterTo(linkedSetOf()) { it in apps }
             if (found.isEmpty()) null else svc to found
+        }
+    }
+    var replaceList by remember(routing) { mutableStateOf<AppRouting?>(null) }
+    var emptyListWarning by remember(routing) { mutableStateOf(false) }
+
+    fun assign(packages: Set<String>, viaVpn: Boolean) {
+        val updated = routing.assign(packages, viaVpn)
+        when {
+            updated == null -> emptyListWarning = true
+            updated == routing -> return
+            routing.mode == AppRoutingMode.ALL && !packages.containsAll(routing.excluded) -> replaceList = updated
+            else -> actions.saveAppRouting(updated)
         }
     }
 
     Column(Modifier.fillMaxSize()) {
-        NativePageHeader(if (ru) "Региональные приложения" else "Regional app presets", onBack)
-        Column(
-            Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        NativePageHeader(if (ru) "Региональные приложения" else "Regional apps", onBack)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
+            .padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) content@{
             PrivacyPending(state, actions, ru)
             NativeSurface(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        if (ru) "Обход российских приложений (банки, госуслуги, маркетплейсы)"
-                        else "Bypass Russian VPN-aware apps",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        if (ru) "Найдено на устройстве: ${detectedRu.size} из ${catalogue.ruBypassPackages.size}. Работает нативно через Android VpnService на всех 5 ядрах."
-                        else "Detected on device: ${detectedRu.size} of ${catalogue.ruBypassPackages.size}. Works natively across all 5 cores.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    NativeButton(
-                        onClick = {
-                            val updated = state.appRouting.copy(
-                                mode = AppRoutingMode.EXCLUDE,
-                                excluded = state.appRouting.excluded + detectedRu,
-                            )
-                            actions.saveAppRouting(
-                                updated,
-                                if (ru) "Исключено приложений: ${detectedRu.size}" else "Excluded ${detectedRu.size} apps",
-                            )
-                        },
-                        enabled = !state.busy && detectedRu.isNotEmpty(),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(if (ru) "Исключить найденные (${detectedRu.size})" else "Exclude detected (${detectedRu.size})")
+                NativeSettingsLink(
+                    title = if (ru) "Все приложения и режим" else "All apps and routing mode",
+                    icon = R.drawable.settings_layers,
+                    summary = when (routing.mode) {
+                        AppRoutingMode.ALL -> if (ru) "Все через VPN" else "All via VPN"
+                        AppRoutingMode.EXCLUDE -> if (ru) "В обход VPN · ${routing.excluded.size}" else "Bypassing VPN · ${routing.excluded.size}"
+                        AppRoutingMode.INCLUDE -> if (ru) "Только выбранные · ${routing.included.size}" else "Selected only · ${routing.included.size}"
+                    },
+                    onClick = onOpenPerApp,
+                )
+            }
+            Text(if (ru) "Правило действует на приложение целиком. Сайт в браузере использует правило браузера."
+                else "Each rule covers the whole app. Websites in a browser use the browser’s rule.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (installed == null) {
+                Text(if (ru) "Загрузка приложений…" else "Loading apps…")
+                return@content
+            }
+            if (detectedRu.isEmpty() && detectedServices.isEmpty()) {
+                Text(if (ru) "Приложения из каталога не найдены" else "No matching apps found")
+            }
+            if (detectedRu.isNotEmpty()) {
+                Text(if (ru) "В обход VPN" else "Bypass VPN", style = MaterialTheme.typography.titleMedium)
+                Text(if (ru) "Включите нужные приложения. Они будут использовать IP вашей сети."
+                    else "Turn on the apps that should use your network’s IP address.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                NativeSurface(Modifier.fillMaxWidth()) {
+                    Column {
+                        detectedRu.forEachIndexed { index, (info, label) ->
+                            if (index != 0) HorizontalDivider()
+                            val vpn = routing.usesVpn(info.packageName)
+                            NativeSwitchRow(label, state.appRouteLabel(info.uid, vpn, ru), null,
+                                checked = !vpn, enabled = !state.busy && (!state.lockdown || !vpn)) { direct ->
+                                assign(setOf(info.packageName), !direct)
+                            }
+                        }
                     }
                 }
+                val remaining = detectedRu.count { routing.usesVpn(it.first.packageName) }
+                if (remaining > 0) NativeOutlinedButton(
+                    onClick = { assign(detectedRu.map { it.first.packageName }.toSet(), false) },
+                    enabled = !state.busy && !state.lockdown, modifier = Modifier.fillMaxWidth(),
+                ) { Text(if (ru) "Исключить все найденные (${detectedRu.size})" else "Bypass all detected (${detectedRu.size})") }
             }
-
             if (detectedServices.isNotEmpty()) {
-                Text(
-                    if (ru) "Сервисы через VPN (режим «Только выбранные»)" else "Services through VPN (Include-only)",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 6.dp, start = 4.dp),
-                )
+                Text(if (ru) "Через VPN" else "Use VPN", style = MaterialTheme.typography.titleMedium)
                 NativeSurface(Modifier.fillMaxWidth()) {
                     Column {
                         detectedServices.forEachIndexed { idx, (svc, pkgs) ->
-                            if (idx > 0) HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                            val active = state.appRouting.mode == AppRoutingMode.INCLUDE && pkgs.all { it in state.appRouting.included }
-                            NativeSwitchRow(
-                                title = svc.name,
-                                summary = pkgs.joinToString(", "),
-                                icon = R.drawable.privacy_apps,
-                                checked = active,
-                                enabled = !state.busy,
-                            ) { checked ->
-                                val nextIncluded = if (checked) state.appRouting.included + pkgs else state.appRouting.included - pkgs.toSet()
-                                val nextMode = if (checked) AppRoutingMode.INCLUDE else if (nextIncluded.isEmpty()) AppRoutingMode.ALL else AppRoutingMode.INCLUDE
-                                actions.saveAppRouting(state.appRouting.copy(mode = nextMode, included = nextIncluded))
+                            if (idx > 0) HorizontalDivider()
+                            val active = pkgs.all(routing::usesVpn)
+                            val summary = pkgs.joinToString("\n") { pkg ->
+                                val label = state.appRouteLabel(apps.getValue(pkg).uid, routing.usesVpn(pkg), ru)
+                                if (pkgs.size == 1) label else "$pkg · $label"
+                            }
+                            NativeSwitchRow(svc.name, summary, null, checked = active,
+                                enabled = !state.busy && (!state.lockdown || !active)) { viaVpn ->
+                                assign(pkgs, viaVpn)
                             }
                         }
                     }
                 }
             }
-
-            NativeSurface(Modifier.fillMaxWidth()) {
-                NativeSettingsLink(
-                    title = if (ru) "Открыть полный список приложений" else "Open full app list",
-                    icon = R.drawable.settings_layers,
-                    summary = "${state.appRouting.mode.title} · ${state.appRouting.selection.size}",
-                    onClick = onOpenPerApp,
-                )
-            }
         }
+    }
+    if (emptyListWarning) AlertDialog(
+        onDismissRequest = { emptyListWarning = false },
+        title = { Text(if (ru) "Выберите ещё одно приложение" else "Select another app") },
+        text = { Text(if (ru) "В режиме «Только выбранные» хотя бы одно приложение должно остаться в VPN. Список не изменён."
+            else "At least one app must stay on the selected-only VPN list. No changes were made.") },
+        confirmButton = { NativeTextButton({ emptyListWarning = false }) { Text("OK") } },
+    )
+    replaceList?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { replaceList = null },
+            title = { Text(if (ru) "Заменить сохранённые исключения?" else "Replace saved exceptions?") },
+            text = { Text(if (ru) "Сейчас все приложения идут через VPN. Старый список обхода (${routing.excluded.size}) заменится выбранными приложениями (${pending.excluded.size}). Остальные останутся в VPN."
+                else "All apps currently use VPN. Replace the previous bypass list (${routing.excluded.size}) with this selection (${pending.excluded.size})? Other apps will stay on VPN.") },
+            confirmButton = {
+                NativeTextButton({ replaceList = null; actions.saveAppRouting(pending) }, enabled = !state.busy && !state.lockdown) {
+                    Text(if (ru) "Заменить" else "Replace")
+                }
+            },
+            dismissButton = { NativeTextButton({ replaceList = null }) { Text(if (ru) "Отмена" else "Cancel") } },
+        )
     }
 }

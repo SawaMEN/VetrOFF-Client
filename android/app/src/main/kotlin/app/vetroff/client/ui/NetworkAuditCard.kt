@@ -211,6 +211,8 @@ private fun AuditBody(
             return
         }
     } else if (session != null) {
+        Note(if (ru) "Здесь проверяются сайты через ядро VPN. Путь установленного приложения смотрите в разделе «Региональные приложения»."
+            else "These checks use the VPN backend. See Regional apps for an installed app’s routing rule.")
         NativeSwitchRow(if (ru) "Сравнить без VPN" else "Compare without VPN",
             if (compare) (if (ru) "Сайты увидят IP вашей сети" else "Sites will see your network IP") else null,
             null, compare, serviceJob == null && state.networkHandle != null) {

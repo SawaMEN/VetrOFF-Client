@@ -1,6 +1,7 @@
 package app.vetroff.client
 
 import android.os.Bundle
+import app.vetroff.client.core.AppliedAppRoutes
 import app.vetroff.client.core.Profile
 import app.vetroff.client.core.ProfileForm
 import app.vetroff.client.core.Protocol
@@ -18,6 +19,7 @@ internal class RouteSnapshot(fields: Bundle) {
     val filter = fields.getBoolean("filter")
     val include = fields.getBoolean("include")
     val appCount = fields.getInt("appCount")
+    val apps = fields.getIntArray("appUids")?.let { AppliedAppRoutes(include, it) }
     val excluded = fields.getInt("excluded")
     val auto = fields.getBoolean("auto")
     val recover = fields.getBoolean("recover")
@@ -25,7 +27,7 @@ internal class RouteSnapshot(fields: Bundle) {
     val lanPort = fields.getInt("lanPort")
 
     companion object {
-        fun capture(request: TunnelRequest, plan: TunnelRoutePlan, dnsFilter: Boolean, apps: Int,
+        fun capture(request: TunnelRequest, plan: TunnelRoutePlan, dnsFilter: Boolean, appUids: IntArray,
                     startupMs: Long, lanActive: Boolean) = Bundle().apply {
             fun node(profile: Profile) = listOfNotNull(
                 profile.name.take(120).ifBlank { null }, profile.protocol.label, ProfileForm.endpointSummary(profile),
@@ -40,7 +42,8 @@ internal class RouteSnapshot(fields: Bundle) {
             putString("dns", plan.dns.joinToString(", "))
             putBoolean("filter", dnsFilter)
             putBoolean("include", request.include)
-            putInt("appCount", apps)
+            putInt("appCount", appUids.size)
+            putIntArray("appUids", appUids)
             putInt("excluded", plan.exclusions.accepted.size)
             putBoolean("auto", request.settings.autoBalance)
             putBoolean("recover", request.autoRecover)

@@ -14,7 +14,7 @@ revision="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["Vet
 git clone --quiet --depth=1 --branch v0.1.7 https://github.com/SawaMEN/VetroffProxy.git "$source_dir"
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision"
 
-# Adapt only the build driver. Keep the upstream checkout clean and its
+# Apply client integration only in disposable archives. Keep the checkout and its
 # pinned dependency, ELF, AAR and license checks intact. Include Go TLS for
 # existing links that explicitly select it, alongside NSS and Neqo.
 export VETROFF_SOURCE="$source_dir" VETROFF_PROBE="$root/tools/vetroff-probe"
@@ -28,9 +28,7 @@ for old, new in [
     ('git apply rust/candidates/neqo-0.37.0/bridge-compatibility.patch',
      'git apply rust/candidates/neqo-0.37.0/bridge-compatibility.patch\n'
      """grep -Fxq 'const Version = "0.37.0"' internal/neqo/api.go"""),
-    ('cd "$src"', 'cd "$src"\ncp "$VETROFF_PROBE"/*.go android/sdk/\n'
-                  'cp -R "$VETROFF_PROBE/clientprobe" internal/\n'
-                  'cp "$VETROFF_PROBE/tun/latency.go" host/tun/androidtun/'),
+    ('cd "$src"', 'cd "$src"\nbash "$VETROFF_PROBE/apply.sh"'),
 ]:
     if driver.count(old) != 1:
         raise SystemExit("VetroffProxy build contract changed")
@@ -40,8 +38,8 @@ PY
 # First exercise the old portable build without Android or a remote server.
 mkdir "$stage/portable"
 git -C "$source_dir" archive HEAD | tar -xf - -C "$stage/portable"
-cp "$VETROFF_PROBE"/*.go "$stage/portable/android/sdk/"
-cp -R "$VETROFF_PROBE/clientprobe" "$stage/portable/internal/"
+(cd "$stage/portable" && bash "$VETROFF_PROBE/apply.sh")
+(cd "$stage/portable/host/tun" && go test -mod=readonly ./engine -run '^TestAndroid' -v)
 (cd "$stage/portable" && go test -mod=readonly ./android/sdk ./internal/clientprobe -run '^(TestPanelH2Links|TestProbeRejectsMalformedLink|TestLatency|TestInspect|TestAudit)$' -v)
 bash "$stage/native-build.sh" "$stage/native" "$arch"
 (cd "$stage/native/package" && sha256sum -c SHA256SUMS)

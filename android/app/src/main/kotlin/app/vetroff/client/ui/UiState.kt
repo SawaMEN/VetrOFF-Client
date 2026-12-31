@@ -8,7 +8,7 @@ import app.vetroff.client.core.Inspection
 import app.vetroff.client.core.RatePoint
 import app.vetroff.client.AppLanguage
 import app.vetroff.client.AppLocale
-import app.vetroff.client.AppRouting
+import app.vetroff.client.core.AppRouting
 import app.vetroff.client.AppUpdates
 import app.vetroff.client.ChainSelection
 import app.vetroff.client.TunnelLog
@@ -112,7 +112,7 @@ internal data class VetroffUiState(
     val subscriptionsAutoUpdate: Boolean = true,
     val releaseChannel: ReleaseChannel = ReleaseChannel.STABLE,
     val tunnelSettings: TunnelSettings = TunnelSettings.DEFAULT,
-    val appRouting: AppRouting = AppRouting(app.vetroff.client.AppRoutingMode.ALL, emptySet(), emptySet()),
+    val appRouting: AppRouting = AppRouting(app.vetroff.client.core.AppRoutingMode.ALL, emptySet(), emptySet()),
     val privacyBackup: PrivacySetup? = null,
     val privacyPending: Boolean = false,
     val excludedRoutes: List<IpRange> = emptyList(),

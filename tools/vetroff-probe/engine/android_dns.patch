@@ -1,0 +1,19 @@
+diff --git a/host/tun/engine/stack.go b/host/tun/engine/stack.go
+index 99e62a4..03e2d30 100644
+--- a/host/tun/engine/stack.go
++++ b/host/tun/engine/stack.go
+@@ -216 +216 @@ func serveLink(parent context.Context, ep stack.LinkEndpoint, client Backend, en
+-	if enableUDP {
++	if enableUDP || dns.v4.IsValid() || dns.v6.IsValid() {
+@@ -218,0 +219,3 @@ func serveLink(parent context.Context, ep stack.LinkEndpoint, client Backend, en
++			if !enableUDP && !dns.androidResolver(dst) {
++				return false
++			}
+@@ -237 +240,6 @@ func serveLink(parent context.Context, ep stack.LinkEndpoint, client Backend, en
+-				relayUDP(ctx, gonet.NewUDPConn(&queue, e), client, dns.target(dst), traffic.flow(dst, true))
++				local := gonet.NewUDPConn(&queue, e)
++				if !enableUDP {
++					relayAndroidDNS(ctx, local, client, dst, traffic.flow(dst, true))
++					return
++				}
++				relayUDP(ctx, local, client, dns.target(dst), traffic.flow(dst, true))

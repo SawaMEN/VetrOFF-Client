@@ -1,5 +1,7 @@
 package app.vetroff.client
 
+import app.vetroff.client.core.AppRouting
+import app.vetroff.client.core.AppRoutingMode
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -27,7 +29,9 @@ internal object AppRoutingBackup {
         }
         val mode = AppRoutingMode.entries.firstOrNull { it.name == document.getString("mode") }
             ?: throw JSONException("Unknown routing mode")
-        return AppRouting(mode, readPackages(document.getJSONArray("included")), readPackages(document.getJSONArray("excluded")))
+        val routing = AppRouting(mode, readPackages(document.getJSONArray("included")), readPackages(document.getJSONArray("excluded")))
+        require(mode != AppRoutingMode.INCLUDE || routing.included.isNotEmpty()) { "Empty VPN allowlist" }
+        return routing
     }
 
     private fun writePackages(packages: Set<String>): JSONArray {

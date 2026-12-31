@@ -275,9 +275,15 @@ class TunnelService : VpnService() {
             if (ipv6) builder.addAddress(app.vetroff.client.core.TunnelRoutePlan.TUN_IPV6, 64).addRoute("::", 0)
             // Omitting every IPv6 address, route and DNS server blocks that family for VPN apps.
             val routedApps = configureAppRouting(builder, request.include, request.apps)
-            if (request.include && routedApps == 0) {
+            if (request.include && routedApps.isEmpty()) {
                 failTunnel("Для режима «Только выбранные через VPN» нет установленных приложений")
                 return
+            }
+            val skippedApps = request.apps.size - routedApps.size
+            if (skippedApps > 0) TunnelLog.add("Правила для недоступных приложений пропущены · $skippedApps",
+                TunnelLog.Level.WARN, TunnelLog.Source.VPN)
+            if (isLockdownEnabled && (request.include || routedApps.isNotEmpty())) {
+                TunnelLog.add("Android блокирует соединения приложений вне VPN", TunnelLog.Level.WARN, TunnelLog.Source.VPN)
             }
             val dns = plan.dns
             val dnsFilter = request.dnsFilterRules.isNotBlank() &&
@@ -347,6 +353,12 @@ class TunnelService : VpnService() {
                         })
                         if (chainText != null) append("\nЦепочка: $chainText")
                         if (lanActive) append("\nLAN-прокси: порт ${request.lanConfig.port}")
+                        append("\nПриложения · ").append(when {
+                            request.include -> "только выбранные · ${routedApps.size}"
+                            routedApps.isNotEmpty() -> "в обход VPN · ${routedApps.size}"
+                            else -> "все через VPN"
+                        })
+                        if (skippedApps > 0) append(" · пропущено $skippedApps")
                         append("\nIP-исключения: ${routes.accepted.size} из ${routes.requested}")
                         if (routeWarnings.isNotEmpty()) append("\nПропущено: $routeWarnings")
                         append("\nЗапуск: ${readyAt - startedAt} мс")
@@ -372,18 +384,19 @@ class TunnelService : VpnService() {
         }
     }
 
-    private fun configureAppRouting(builder: Builder, include: Boolean, apps: List<String>): Int {
+    private fun configureAppRouting(builder: Builder, include: Boolean, apps: List<String>): IntArray {
         if (!include) builder.addDisallowedApplication(packageName)
-        var added = 0
+        val added = mutableListOf<Int>()
         for (app in apps - packageName) {
             try {
+                val uid = packageManager.getPackageUid(app, 0)
                 if (include) builder.addAllowedApplication(app) else builder.addDisallowedApplication(app)
-                added++
+                added.add(uid)
             } catch (_: PackageManager.NameNotFoundException) {
                 // Apps can be removed between saving the list and starting the VPN.
             }
         }
-        return added
+        return added.toIntArray()
     }
 
     private fun refreshSystemPolicy() {
