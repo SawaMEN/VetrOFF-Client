@@ -8,9 +8,11 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,6 +39,7 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -63,9 +66,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import app.vetroff.client.AppLocale
 import app.vetroff.client.AppUpdates
@@ -77,8 +83,10 @@ import app.vetroff.client.core.ServerProbeResult
 import app.vetroff.client.core.ServerRegionDetector
 import app.vetroff.client.core.Subscription
 import java.text.NumberFormat
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+/** 1:1 visual port of SawaMEN/hiddify-app HomeScreen with VetrOFF AutoBalance, live timer, and traffic chart. */
 @Composable
 internal fun HomeScreen(
     state: VetroffUiState,
@@ -91,6 +99,7 @@ internal fun HomeScreen(
     onOpenConnection: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenChain: () -> Unit,
+    onOpenProfileDetails: (Profile) -> Unit,
 ) {
     val context = LocalContext.current
     val ru = AppLocale.isRussian(context)
@@ -104,24 +113,25 @@ internal fun HomeScreen(
         animationSpec = tween(if (LocalVetroffMotionEnabled.current) 300 else 0),
         label = "homeGlow",
     )
+    var serverInfoProfile by remember { mutableStateOf<Profile?>(null) }
 
     Column(
         Modifier
             .fillMaxSize()
             .drawWithCache {
                 val glow = Brush.radialGradient(
-                    listOf(homeAccent.copy(alpha = 0.13f), Color.Transparent),
+                    listOf(homeAccent.copy(alpha = 0.12f), Color.Transparent),
                     center = Offset(size.width * 0.5f, size.height * 0.34f),
                     radius = size.width * 0.85f,
                 )
                 onDrawBehind { drawRect(glow) }
             }
     ) {
-        // Top Header Bar (matches hiddify-app HomeScreen header 1:1)
+        // Exact Top Header Bar (hiddify-app NativeApp.kt:1003-1029)
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Image(
@@ -129,7 +139,7 @@ internal fun HomeScreen(
                 contentDescription = null,
                 modifier = Modifier.size(28.dp),
             )
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(8.dp))
             Text(
                 "VetrOFF Client",
                 Modifier.weight(1f),
@@ -138,14 +148,14 @@ internal fun HomeScreen(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            Spacer(Modifier.width(4.dp))
             Text(
                 state.versionName,
                 modifier = Modifier
                     .widthIn(max = 80.dp)
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = 48.dp)
                     .clickable(enabled = updateAvailable, onClick = onOpenAbout)
-                    .wrapContentHeight()
-                    .padding(horizontal = 6.dp),
+                    .wrapContentHeight(),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 color = if (updateAvailable) {
@@ -154,10 +164,10 @@ internal fun HomeScreen(
                 style = MaterialTheme.typography.bodySmall,
             )
             IconButton(onClick = onOpenDiagnostics) {
-                Icon(painterResource(R.drawable.home_health), contentDescription = if (ru) "Диагностика" else "Diagnostics")
+                Icon(painterResource(R.drawable.home_health), contentDescription = if (ru) "Диагностика соединения" else "Diagnostics")
             }
             FilledTonalIconButton(onClick = onOpenAddProfile, enabled = state.editable) {
-                Icon(painterResource(R.drawable.home_add), contentDescription = if (ru) "Добавить профиль" else "Add profile")
+                Icon(painterResource(R.drawable.home_add), contentDescription = if (ru) "Добавить" else "Add")
             }
         }
 
@@ -174,29 +184,23 @@ internal fun HomeScreen(
                 Icon(
                     painterResource(R.drawable.home_add_moderator),
                     null,
-                    Modifier.size(76.dp),
+                    Modifier.size(72.dp),
                     tint = MaterialTheme.colorScheme.primary,
                 )
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(24.dp))
                 Text(
-                    if (ru) "Добавьте профиль или подписку, чтобы подключиться"
-                    else "Add a profile or subscription to connect",
+                    if (ru) "Добавьте профиль или подписку, чтобы начать работу"
+                    else "Add a profile or subscription to get started",
                     style = MaterialTheme.typography.titleMedium,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "VetroffProxy · NaiveProxy · Sudoku · Hysteria2 · Mieru",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(16.dp))
                 NativeButton(onClick = onOpenAddProfile, enabled = state.editable) {
-                    Icon(painterResource(R.drawable.home_add), null, Modifier.size(20.dp))
+                    Icon(painterResource(R.drawable.home_add), null)
                     Spacer(Modifier.width(8.dp))
-                    Text(if (ru) "Добавить профиль" else "Add profile")
+                    Text(if (ru) "Добавить" else "Add")
                 }
+                Spacer(Modifier.height(8.dp))
                 ServiceCheckLink(ru, onOpenDiagnostics)
             }
             return@Column
@@ -207,149 +211,209 @@ internal fun HomeScreen(
                 Modifier
                     .widthIn(max = 680.dp)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                    .verticalScroll(rememberScrollState()),
             ) {
-                // Active Profile Card (matches hiddify-app NativeProfileTile)
+                // Active Profile Tile (exact hiddify-app padding & NativeProfileTile layout)
                 if (selected != null) {
-                    HomeProfileTile(
-                        profile = selected,
-                        automatic = state.automatic,
-                        subscription = activeSubscription,
-                        busy = activeSubscription?.id in state.refreshingSubscriptions,
-                        ru = ru,
-                        onClick = onOpenProfilesSheet,
-                        onRefresh = { activeSubscription?.let(actions::refreshSubscription) },
-                    )
+                    Box(Modifier.fillMaxWidth().padding(start = 20.dp, top = 12.dp, end = 20.dp)) {
+                        HomeProfileTile(
+                            profile = selected,
+                            automatic = state.automatic,
+                            subscription = activeSubscription,
+                            busy = activeSubscription?.id in state.refreshingSubscriptions,
+                            ru = ru,
+                            onClick = onOpenProfilesSheet,
+                            onRefresh = { activeSubscription?.let(actions::refreshSubscription) },
+                        )
+                    }
                 }
 
-                Spacer(Modifier.height(18.dp))
-
-                // Big Circular Connection Button + ConnectionMotionLayer
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                        .padding(start = 20.dp, top = 16.dp, end = 20.dp, bottom = 20.dp),
                 ) {
-                    ConnectionButtonCard(
-                        state = state,
-                        ru = ru,
-                        onToggle = actions::toggleConnection,
-                        onOpenChain = onOpenChain,
-                    )
-
-                    Spacer(Modifier.height(10.dp))
-
-                    // Inline Active Delay row (tap to ping)
-                    if (selected != null && (!state.automatic || state.status == ConnectionStatus.READY)) {
-                        val probe = state.probeResults[selected]
-                        Row(
-                            Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable(enabled = probe != ServerProbeResult.Running) { actions.testServer(selected) }
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                painterResource(R.drawable.native_wifi_signal),
-                                null,
-                                Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                            val (delayText, delayColor) = when (probe) {
-                                is ServerProbeResult.Success -> (if (ru) "HTTPS · ${probe.millis} мс" else "HTTPS · ${probe.millis} ms") to when {
-                                    probe.millis < 150 -> Color(0xFF4CAF50)
-                                    probe.millis < 400 -> Color(0xFFF2B84B)
-                                    else -> MaterialTheme.colorScheme.error
-                                }
-                                ServerProbeResult.Running -> (if (ru) "Проверка…" else "Testing…") to MaterialTheme.colorScheme.primary
-                                ServerProbeResult.Failed -> (if (ru) "Сбой проверки" else "Test failed") to MaterialTheme.colorScheme.error
-                                null -> when {
-                                    state.status == ConnectionStatus.READY -> if (ru) "Проверка…" else "Testing…"
-                                    else -> if (ru) "Проверить пинг · HTTPS" else "Test delay · HTTPS"
-                                } to MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                            Text(
-                                delayText,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = delayColor,
-                            )
-                        }
-                    }
-
-                    if (state.status == ConnectionStatus.FAILED) {
-                        NativeTextButton(onClick = onOpenDiagnostics) {
-                            Text(if (ru) "Открыть диагностику ошибки" else "Open error diagnostics")
-                        }
-                    } else ServiceCheckLink(ru, onOpenDiagnostics)
-                }
-
-                if (state.status == ConnectionStatus.READY) {
-                    if (!state.notificationsEnabled) {
-                        NativeTextButton(onClick = actions::openNotificationSettings) {
-                            Text(if (ru) "Включить уведомления VPN" else "Enable VPN notifications")
-                        }
-                    }
-                    ConnectionLink(state, ru, onOpenConnection)
-                    Spacer(Modifier.height(12.dp))
-                }
-
-                // Active Server Footer Card (matches hiddify-app NativeActiveProxyFooter)
-                if (selected != null) {
-                    HomeActiveServerFooter(
-                        profile = selected,
-                        automatic = state.automatic,
-                        connected = state.status == ConnectionStatus.READY,
-                        probing = state.probeResults[selected] == ServerProbeResult.Running &&
-                            (!state.automatic || state.status == ConnectionStatus.READY),
-                        chainSummary = state.chainSummary.takeIf { state.status == ConnectionStatus.READY },
-                        ru = ru,
-                        onOpenServers = onOpenServersSheet,
-                        onPing = {
-                            if (state.automatic && state.status != ConnectionStatus.READY) onOpenServersSheet()
-                            else actions.testServer(selected)
-                        },
-                    )
-                    Spacer(Modifier.height(12.dp))
-                }
-
-                // Traffic Stats Card (matches hiddify-app ConnectionStatsCard)
-                HomeStatsCard(
-                    state = state,
-                    ru = ru,
-                )
-
-                Spacer(Modifier.height(14.dp))
-
-                // Quick Settings Trigger Card
-                NativeSurface(Modifier.fillMaxWidth()) {
-                    Row(
+                    // Big Circular Connection Button + Delay + Diagnostics Link
+                    Column(
                         Modifier
                             .fillMaxWidth()
-                            .clickable(role = Role.Button, onClick = onOpenQuickSettings)
-                            .padding(horizontal = 20.dp, vertical = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Icon(painterResource(R.drawable.home_tune), null, tint = MaterialTheme.colorScheme.primary)
-                        Text(
-                            if (ru) "Быстрые настройки" else "Quick settings",
-                            Modifier
-                                .weight(1f)
-                                .padding(start = 12.dp),
-                            style = MaterialTheme.typography.titleSmall,
+                        ConnectionButtonCard(
+                            state = state,
+                            ru = ru,
+                            onToggle = actions::toggleConnection,
+                            onOpenChain = onOpenChain,
                         )
-                        Icon(painterResource(R.drawable.home_arrow_up), null)
+
+                        Spacer(Modifier.height(12.dp))
+
+                        if (selected != null && (!state.automatic || state.status == ConnectionStatus.READY)) {
+                            val probe = state.probeResults[selected]
+                            HomeActiveProxyDelay(
+                                probe = probe,
+                                connected = state.status == ConnectionStatus.READY,
+                                ru = ru,
+                                onTest = { actions.testServer(selected) },
+                            )
+                        }
+
+                        if (state.status == ConnectionStatus.FAILED) {
+                            NativeTextButton(onClick = onOpenDiagnostics) {
+                                Text(if (ru) "Открыть диагностику ошибки" else "Open error diagnostics")
+                            }
+                        } else {
+                            ServiceCheckLink(ru, onOpenDiagnostics)
+                        }
+
+                        if (state.status == ConnectionStatus.READY && !state.notificationsEnabled) {
+                            NativeTextButton(onClick = actions::openNotificationSettings) {
+                                Text(if (ru) "Включить уведомления VPN" else "Enable VPN notifications")
+                            }
+                        }
+                    }
+
+                    if (state.status == ConnectionStatus.READY) {
+                        ConnectionLink(state, ru, onOpenConnection)
+                        Spacer(Modifier.height(12.dp))
+                    }
+
+                    // Active Server Footer Card (exact hiddify-app NativeActiveProxyFooter)
+                    if (selected != null) {
+                        val selectedProbe = state.probeResults[selected]
+                        HomeActiveServerFooter(
+                            profile = selected,
+                            automatic = state.automatic,
+                            connected = state.status == ConnectionStatus.READY,
+                            probing = selectedProbe == ServerProbeResult.Running &&
+                                (!state.automatic || state.status == ConnectionStatus.READY),
+                            haptics = state.haptics,
+                            chainSummary = state.chainSummary.takeIf { state.status == ConnectionStatus.READY },
+                            ru = ru,
+                            onOpenServers = onOpenServersSheet,
+                            onInspectServer = {
+                                if (state.automatic && state.status != ConnectionStatus.READY) {
+                                    onOpenServersSheet()
+                                } else {
+                                    serverInfoProfile = selected
+                                    if (selectedProbe == null) actions.testServer(selected)
+                                }
+                            },
+                            onTest = {
+                                if (state.automatic && state.status != ConnectionStatus.READY) onOpenServersSheet()
+                                else actions.testServer(selected)
+                            },
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
+
+                    // Traffic Stats Card (exact hiddify-app ConnectionStatsCard + live TrafficChart)
+                    HomeStatsCard(state = state, ru = ru)
+
+                    Spacer(Modifier.height(16.dp))
+
+                    // Exact Quick Settings Trigger Card (hiddify-app NativeApp.kt:1176-1182)
+                    NativeSurface(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable(role = Role.Button, onClick = onOpenQuickSettings)
+                                .padding(horizontal = 20.dp, vertical = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(painterResource(R.drawable.home_tune), null, tint = MaterialTheme.colorScheme.primary)
+                            Text(
+                                if (ru) "Быстрые настройки" else "Quick settings",
+                                Modifier
+                                    .weight(1f)
+                                    .padding(start = 12.dp),
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Icon(painterResource(R.drawable.home_arrow_up), null)
+                        }
                     }
                 }
-                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    serverInfoProfile?.let { inspected ->
+        ServerInfoDialog(
+            profile = inspected,
+            selected = state.isSelected(inspected),
+            probe = state.probeResults[inspected],
+            ru = ru,
+            onOpenDetails = { onOpenProfileDetails(inspected) },
+            onDismiss = { serverInfoProfile = null },
+        )
+    }
+}
+
+/** Exact port of hiddify-app's NativeActiveProxyDelay. */
+@Composable
+private fun HomeActiveProxyDelay(
+    probe: ServerProbeResult?,
+    connected: Boolean,
+    ru: Boolean,
+    onTest: () -> Unit,
+) {
+    val busy = probe == ServerProbeResult.Running
+    val timeout = probe == ServerProbeResult.Failed
+    val delayStyle = MaterialTheme.typography.titleMedium.toSpanStyle().copy(
+        fontWeight = FontWeight.Bold,
+        fontFeatureSettings = "tnum",
+    )
+    Row(
+        Modifier
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(enabled = !busy, onClick = onTest)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(painterResource(R.drawable.native_wifi_signal), null, Modifier.size(20.dp))
+        when (probe) {
+            is ServerProbeResult.Success -> {
+                Text(
+                    buildAnnotatedString {
+                        withStyle(delayStyle) { append(probe.millis.toString()) }
+                        append(if (ru) " мс" else " ms")
+                    },
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = LocalContentColor.current,
+                )
+            }
+            ServerProbeResult.Failed -> {
+                Text(
+                    if (ru) "Таймаут" else "Timeout",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            ServerProbeResult.Running -> {
+                Box(
+                    Modifier
+                        .width(44.dp)
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                )
+            }
+            null -> {
+                Text(
+                    if (connected) (if (ru) "Проверка…" else "Testing…")
+                    else (if (ru) "Проверить задержку" else "Test delay"),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (timeout) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
 }
 
+/** Exact port of hiddify-app's main NativeProfileTile on HomeScreen. */
 @Composable
 private fun HomeProfileTile(
     profile: Profile,
@@ -361,7 +425,7 @@ private fun HomeProfileTile(
     onRefresh: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val tileColor = lerp(scheme.surfaceContainerLow, scheme.primaryContainer, 0.40f)
+    val tileColor = lerp(scheme.surfaceContainerLow, scheme.primaryContainer, 0.45f)
     val borderColor = scheme.primary.copy(alpha = 0.45f)
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -373,8 +437,8 @@ private fun HomeProfileTile(
     ) {
         Row(
             Modifier
-                .heightIn(min = 64.dp)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (subscription != null) {
@@ -386,7 +450,7 @@ private fun HomeProfileTile(
                 Modifier
                     .weight(1f)
                     .clickable(role = Role.Button, onClick = onClick)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -432,11 +496,9 @@ private fun HomeProfileTile(
                             )
                         }
                     }
-                } else {
+                } else if (automatic) {
                     Text(
-                        if (automatic) (if (ru) "Автовыбор" else "Automatic")
-                        else if (subscription != null) "${profile.name} · ${profile.protocol.label}"
-                        else "${profile.protocol.label} · " + (if (ru) "Локальный профиль" else "Local profile"),
+                        if (ru) "Автовыбор" else "Automatic",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                         maxLines = 1,
@@ -495,15 +557,15 @@ private fun ConnectionButtonCard(
     val actionLabel = when {
         state.alwaysOn && (ready || starting) -> if (ru) "Настройки VPN" else "VPN Settings"
         starting -> if (ru) "Отменить" else "Cancel"
-        stopping -> if (ru) "Отключение…" else "Stopping…"
-        ready -> if (ru) "Отключить" else "Disconnect"
-        else -> if (ru) "Подключить" else "Connect"
+        stopping -> if (ru) "Отключение…" else "Disconnecting…"
+        ready -> if (ru) "Отключиться" else "Disconnect"
+        else -> if (ru) "Подключиться" else "Connect"
     }
     val statusLabel = when {
         starting -> if (ru) "Подключение…" else "Connecting…"
         stopping -> if (ru) "Отключение…" else "Disconnecting…"
         ready -> if (ru) "Подключено" else "Connected"
-        failed -> if (ru) "Ошибка подключения" else "Connection failed"
+        failed -> if (ru) "Не удалось подключиться" else "Connection failed"
         else -> if (ru) "Отключено" else "Disconnected"
     }
 
@@ -533,7 +595,7 @@ private fun ConnectionButtonCard(
     val canClick = !stopping && (ready || starting || (!state.readingDocument && state.profiles.selected != null))
 
     BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        val buttonSize = minOf((176 * LocalDensity.current.fontScale.coerceIn(1f, 1.5f)).dp, maxWidth - 48.dp)
+        val buttonSize = minOf((176 * LocalDensity.current.fontScale.coerceIn(1f, 1.6f)).dp, maxWidth - 48.dp)
         Column(
             Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -576,15 +638,15 @@ private fun ConnectionButtonCard(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = stateColor,
                         contentColor = contentColor,
-                        disabledContainerColor = stateColor.copy(alpha = 0.7f),
-                        disabledContentColor = contentColor.copy(alpha = 0.7f),
+                        disabledContainerColor = stateColor,
+                        disabledContentColor = contentColor,
                     ),
-                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 6.dp, pressedElevation = 1.dp),
+                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp, pressedElevation = 1.dp),
                     contentPadding = PaddingValues(20.dp),
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Crossfade(
                             targetState = failed,
@@ -611,59 +673,66 @@ private fun ConnectionButtonCard(
                         onClick = onOpenChain,
                         modifier = Modifier.align(Alignment.TopStart),
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = scheme.primaryContainer,
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    painterResource(R.drawable.settings_webhook),
-                                    contentDescription = "Chain",
-                                    modifier = Modifier.size(18.dp),
-                                    tint = scheme.onPrimaryContainer,
-                                )
-                            }
-                        }
+                        NativeChainMotionIcon(
+                            extraSecurity = true,
+                            active = ready && !failed,
+                            profileMode = true,
+                        )
                     }
                 }
             }
             if (ready && !transitioning) {
                 ConnectionTitle(
-                    statusLabel, state.connectedSinceElapsed, Modifier.heightIn(min = 24.dp),
-                    MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center), scheme.onSurfaceVariant,
+                    statusLabel,
+                    state.connectedSinceElapsed,
+                    Modifier.heightIn(min = 28.dp),
+                    MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center),
+                    scheme.onSurfaceVariant,
                 )
-            } else NativeAnimatedText(text = statusLabel, label = "statusLabel") { shown ->
-                Text(
-                    shown,
-                    Modifier.heightIn(min = 24.dp),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (failed) scheme.error else scheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
+            } else {
+                NativeAnimatedText(text = statusLabel, label = "statusLabel") { shown ->
+                    Text(
+                        shown,
+                        Modifier.heightIn(min = 28.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (failed) scheme.error else scheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         }
     }
 }
 
+/** Exact port of hiddify-app's NativeActiveProxyFooter (tints only while actively probing). */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HomeActiveServerFooter(
     profile: Profile,
     automatic: Boolean,
     connected: Boolean,
     probing: Boolean,
+    haptics: Boolean,
     chainSummary: String?,
     ru: Boolean,
     onOpenServers: () -> Unit,
-    onPing: () -> Unit,
+    onInspectServer: () -> Unit,
+    onTest: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val view = LocalView.current
     val region = remember(profile.name) { ServerRegionDetector.detect(profile.name) }
     val endpoint = remember(profile) { ProfileForm.endpointSummary(profile) }
+    val motion = LocalVetroffMotionEnabled.current
+    val cardColor by animateColorAsState(
+        if (probing) lerp(colors.surfaceContainerLow, colors.primaryContainer, 0.25f) else colors.surfaceContainerLow,
+        animationSpec = tween(if (motion) 220 else 0),
+        label = "ActiveProxySurface",
+    )
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
-        color = colors.surfaceContainerLow,
+        color = cardColor,
         contentColor = colors.onSurface,
         border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
         shadowElevation = 2.dp,
@@ -671,76 +740,114 @@ private fun HomeActiveServerFooter(
         Row(
             Modifier
                 .fillMaxWidth()
-                .clickable(role = Role.Button, onClick = onOpenServers)
+                .combinedClickable(
+                    role = Role.Button,
+                    onClick = onOpenServers,
+                    onLongClick = {
+                        if (haptics) view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        onTest()
+                    },
+                )
                 .padding(horizontal = 12.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clickable(enabled = !probing, onClick = onPing),
-                shape = CircleShape,
-                color = colors.primary.copy(alpha = 0.13f),
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onInspectServer),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (automatic) Icon(painterResource(R.drawable.privacy_auto), null, tint = colors.primary)
-                    else if (region != null) NativeOutboundCountryBadge(region.code, 46.dp, profile.name)
-                    else Text(profile.protocol.label.take(2).uppercase(), color = colors.primary)
+                if (automatic && !connected) {
+                    Surface(Modifier.size(44.dp), shape = CircleShape, color = colors.primary.copy(alpha = 0.12f)) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(painterResource(R.drawable.privacy_auto), null, Modifier.size(22.dp), tint = colors.primary)
+                        }
+                    }
+                } else {
+                    NativeOutboundCountryBadge(
+                        countryCode = region?.code.orEmpty(),
+                        size = 44.dp,
+                        organization = profile.name,
+                    )
                 }
             }
             Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    if (automatic) (if (ru) "Автовыбор" else "Automatic") else chainSummary ?: profile.name,
+                    if (automatic && !connected) (if (ru) "Автовыбор" else "Automatic")
+                    else chainSummary ?: profile.name,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (automatic && !connected) {
-                    Text(if (ru) "Сервер с наименьшей задержкой" else "Lowest latency server",
-                        style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Surface(shape = RoundedCornerShape(10.dp), color = colors.primary.copy(alpha = 0.12f)) {
-                        Text(
-                            profile.protocol.label,
-                            Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.primary,
-                        )
-                    }
                     Text(
-                        if (automatic) chainSummary ?: profile.name
-                        else endpoint ?: (if (ru) "Нажмите для выбора сервера" else "Tap to choose server"),
+                        if (ru) "Сервер с наименьшей задержкой" else "Lowest latency server",
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
                     )
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            if (automatic) "${profile.protocol.label} · ${if (ru) "Авто" else "Auto"}"
+                            else profile.protocol.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.onSurfaceVariant,
+                        )
+                        val masked = remember(endpoint) { endpoint?.let(::obscureEndpoint) }
+                        if (!masked.isNullOrBlank()) {
+                            Text(
+                                masked,
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.labelMedium.copy(textDirection = TextDirection.Ltr),
+                                color = colors.onSurfaceVariant,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
             Icon(
-                painterResource(R.drawable.settings_chevron),
+                painterResource(R.drawable.native_chevron),
                 null,
-                Modifier.padding(start = 8.dp).size(22.dp),
+                Modifier.padding(start = 8.dp).size(24.dp),
                 tint = colors.onSurfaceVariant,
             )
         }
     }
 }
 
+private fun splitTrafficAmount(bytes: Long, ru: Boolean): Pair<String, String> {
+    var current = bytes.toDouble().coerceAtLeast(0.0)
+    val units = if (ru) listOf("Б", "КБ", "МБ", "ГБ", "ТБ") else listOf("B", "KB", "MB", "GB", "TB")
+    var idx = 0
+    while (current >= 1024.0 && idx < units.lastIndex) {
+        current /= 1024.0
+        idx++
+    }
+    val value = if (idx == 0) bytes.toString() else String.format(Locale.getDefault(), "%.1f", current)
+    return value to units[idx]
+}
+
+/** Exact port of hiddify-app's ConnectionStatsCard with 4-line TrafficMetric + live TrafficChart. */
 @Composable
 private fun HomeStatsCard(state: VetroffUiState, ru: Boolean) {
     val sample = state.traffic.takeIf { state.status == ConnectionStatus.READY }
     NativeSurface(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             if (state.rateHistory.size >= 2) TrafficChart(state.rateHistory, ru)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val stacked = maxWidth < (280 * LocalDensity.current.fontScale).dp
                 if (stacked) {
-                    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
                         TrafficMetricBlock(
                             icon = R.drawable.native_arrow_down,
                             label = if (ru) "Загрузка" else "Download",
@@ -791,26 +898,27 @@ private fun TrafficMetricBlock(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    val rateAmount = rate?.let { splitTrafficAmount(it, ru) }
+    val sessionAmount = total?.let { splitTrafficAmount(it, ru) }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(painterResource(icon), null, Modifier.size(18.dp),
-                tint = if (icon == R.drawable.native_arrow_down) scheme.primary else scheme.tertiary)
-            Text(label, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+            Icon(painterResource(icon), null, Modifier.size(20.dp), tint = scheme.primary)
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
         }
         Text(
-            rate?.let { formatBytes(it, ru) } ?: "—",
+            rateAmount?.first ?: "—",
             style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
             maxLines = 1,
         )
         Text(
-            if (rate != null) (if (ru) "в секунду" else "per sec")
-            else (if (ru) "Ожидание трафика" else "Waiting for traffic"),
-            style = MaterialTheme.typography.bodySmall,
+            if (rateAmount != null) (if (ru) "${rateAmount.second}/с" else "${rateAmount.second}/s")
+            else (if (ru) "Ожидание данных" else "Waiting for data"),
+            style = MaterialTheme.typography.bodyMedium,
             color = scheme.onSurfaceVariant,
         )
-        if (total != null) {
+        if (sessionAmount != null) {
             Text(
-                (if (ru) "За сеанс: " else "Session: ") + formatBytes(total, ru),
+                (if (ru) "За сессию: " else "Session: ") + "${sessionAmount.first} ${sessionAmount.second}",
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
             )

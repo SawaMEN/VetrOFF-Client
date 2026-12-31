@@ -50,18 +50,18 @@ internal enum class AccentChoice(
     val labelEn: String,
     val previewColor: Long,
 ) {
-    TEAL("Бирюзовый (VetrOFF)", "Teal (VetrOFF)", 0xFF7CE5D2),
-    GRAY("Графитовый", "Graphite", 0xFF8C94A0),
-    BLUE("Синий", "Blue", 0xFF6B9BFF),
-    VIOLET("Фиолетовый", "Violet", 0xFFB899FF),
-    ROSE("Розовый", "Rose", 0xFFFF88AA),
-    ORANGE("Оранжевый", "Orange", 0xFFFF9E5E),
-    GREEN("Зелёный", "Green", 0xFF6EC984),
-    BROWN("Коричневый", "Brown", 0xFFD29B7B),
-    AMBER("Янтарный", "Amber", 0xFFE7BD52);
+    GRAY("Графитовый", "Gray", 0xFF575E68),
+    BLUE("Синий", "Blue", 0xFF365F99),
+    VIOLET("Фиолетовый", "Violet", 0xFF6750A4),
+    ROSE("Розовый", "Rose", 0xFF984061),
+    ORANGE("Оранжевый", "Orange", 0xFFFFB787),
+    GREEN("Зелёный", "Green", 0xFF356A4A),
+    BROWN("Коричневый", "Brown", 0xFF80543D),
+    AMBER("Янтарный", "Amber", 0xFF735B18),
+    TEAL("Бирюзовый (VetrOFF)", "Teal (VetrOFF)", 0xFF006B59);
 
     companion object {
-        fun fromStored(value: String?): AccentChoice = entries.firstOrNull { it.name == value } ?: TEAL
+        fun fromStored(value: String?): AccentChoice = entries.firstOrNull { it.name == value } ?: GRAY
     }
 }
 
@@ -185,7 +185,7 @@ internal fun VetroffTheme(
                 AccentChoice.ROSE -> if (dark) listOf(0xFFFFB1C5, 0xFF5E1133, 0xFF7B294A, 0xFFFFD9E2)
                 else listOf(0xFF984061, 0xFFFFFFFF, 0xFFFFD9E2, 0xFF3E001C)
                 AccentChoice.ORANGE -> if (dark) listOf(0xFFFFB787, 0xFF542100, 0xFF753509, 0xFFFFDBC4)
-                else listOf(0xFFB55415, 0xFFFFFFFF, 0xFFFFE6D5, 0xFF331000)
+                else listOf(0xFFFFB787, 0xFF542100, 0xFFFFE6D5, 0xFF331000)
                 AccentChoice.GREEN -> if (dark) listOf(0xFFA2D4AB, 0xFF0D381E, 0xFF285033, 0xFFBDEFC6)
                 else listOf(0xFF356A4A, 0xFFFFFFFF, 0xFFBDEFC6, 0xFF00210D)
                 AccentChoice.BROWN -> if (dark) listOf(0xFFF1BCA0, 0xFF4B2816, 0xFF663E2A, 0xFFFFDBC8)
@@ -201,17 +201,9 @@ internal fun VetroffTheme(
             )
         }
     }
-    val finalColors = if (mode == ThemeMode.BLACK) {
-        colors.copy(
-            background = Color.Black,
-            surfaceContainerLowest = Color.Black,
-            surfaceContainerLow = Color(0xFF111416),
-            surfaceContainer = Color(0xFF181C1F),
-            surfaceContainerHigh = Color(0xFF22272B),
-        )
-    } else {
-        colors.copy(background = colors.surfaceContainerLowest)
-    }
+    val finalColors = colors.copy(
+        background = if (mode == ThemeMode.BLACK) Color.Black else colors.surfaceContainerLowest,
+    )
     val typography = Typography().let { defaults ->
         defaults.copy(
             headlineSmall = defaults.headlineSmall.copy(fontWeight = FontWeight.SemiBold),

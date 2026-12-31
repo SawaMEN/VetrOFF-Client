@@ -191,15 +191,15 @@ internal fun NativeSettingsLink(
     Row(
         Modifier
             .fillMaxWidth()
-            .alpha(if (enabled) 1f else 0.42f)
+            .alpha(if (enabled) 1f else 0.38f)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .heightIn(min = 66.dp)
-            .padding(horizontal = 18.dp, vertical = 14.dp),
+            .heightIn(min = 64.dp)
+            .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         NativeIconBadge(icon, enabled)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             if (connectedSince > 0) ConnectionTitle(title, connectedSince)
             else Text(title, style = MaterialTheme.typography.titleMedium)
             if (!summary.isNullOrBlank()) {
@@ -215,9 +215,70 @@ internal fun NativeSettingsLink(
         Icon(
             painterResource(R.drawable.native_chevron),
             null,
-            Modifier.size(22.dp),
+            Modifier.size(24.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/** Exact port of hiddify-app's PreferenceValueRow inside M3 Cards (General / Tunnel screens). */
+@Composable
+internal fun NativePreferenceValueRow(
+    title: String,
+    value: String,
+    icon: Int,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.38f)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 64.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Icon(painterResource(icon), null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(painterResource(R.drawable.native_chevron), null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** Exact port of hiddify-app's NativePreferenceTile (edge-to-edge list rows for DNS / Inbound). */
+@Composable
+internal fun NativePreferenceTile(
+    title: String,
+    summary: String? = null,
+    icon: Int? = null,
+    enabled: Boolean = true,
+    onClick: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.38f)
+            .then(if (onClick != null) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick) else Modifier)
+            .heightIn(min = if (summary == null) 56.dp else 72.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        if (icon != null) {
+            Icon(painterResource(icon), null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            if (!summary.isNullOrBlank()) {
+                Text(summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        trailing?.invoke()
     }
 }
 
@@ -335,7 +396,7 @@ internal fun AccordionCard(
 @Composable
 internal fun NativeModalSheet(
     onDismissRequest: () -> Unit,
-    sheetMaxWidth: Dp = 680.dp,
+    sheetMaxWidth: Dp = 640.dp,
     canDismiss: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -367,7 +428,6 @@ internal fun NativeModalSheet(
                     .heightIn(max = maxHeight * 0.88f),
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                tonalElevation = 4.dp,
             ) {
                 Column {
                     Row(

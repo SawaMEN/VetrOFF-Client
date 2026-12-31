@@ -2,7 +2,6 @@ package app.vetroff.client.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -37,14 +39,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.ScrollableTabRow
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,10 +54,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -68,9 +71,10 @@ import app.vetroff.client.core.ConnectionStatus
 import app.vetroff.client.core.LanProxyConfig
 import app.vetroff.client.core.Protocol
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
-/** Exact Material 3 port of hiddify-app's NativeSettingsOverviewScreen. */
+private enum class SettingsSubmenu { ROOT, IMPORT, EXPORT }
+
+/** Exact 1:1 Material 3 port of hiddify-app's NativeSettingsOverviewScreen. */
 @Composable
 internal fun SettingsOverviewScreen(
     state: VetroffUiState,
@@ -80,152 +84,145 @@ internal fun SettingsOverviewScreen(
     val context = LocalContext.current
     val ru = AppLocale.isRussian(context)
     var menuOpen by remember { mutableStateOf(false) }
+    var submenu by remember { mutableStateOf(SettingsSubmenu.ROOT) }
     var confirmReset by remember { mutableStateOf(false) }
     var confirmImportClip by remember { mutableStateOf(false) }
-    var backupMenu by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
         NativePageHeader(
             title = if (ru) "Настройки" else "Settings",
             actions = {
                 Box {
-                    IconButton(onClick = { menuOpen = true }) {
-                        Icon(painterResource(R.drawable.settings_more), contentDescription = "Menu")
+                    IconButton(onClick = { submenu = SettingsSubmenu.ROOT; menuOpen = true }) {
+                        Icon(painterResource(R.drawable.settings_more), contentDescription = if (ru) "Меню" else "Menu")
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text(if (ru) "Импорт из буфера" else "Import from clipboard") },
-                            enabled = state.editable,
-                            onClick = { menuOpen = false; confirmImportClip = true },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (ru) "Импорт из файла" else "Import from file") },
-                            enabled = state.editable,
-                            onClick = { menuOpen = false; actions.importSettingsBackup() },
-                        )
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text(if (ru) "Экспорт в буфер (без паролей)" else "Copy anonymous settings") },
-                            onClick = { menuOpen = false; actions.exportSettingsToClipboard(false) },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (ru) "Экспорт в файл (без паролей)" else "Export anonymous file") },
-                            onClick = { menuOpen = false; actions.exportSettingsBackup(false) },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (ru) "Экспорт в буфер (полный)" else "Copy full settings") },
-                            onClick = { menuOpen = false; actions.exportSettingsToClipboard(true) },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (ru) "Экспорт в файл (полный)" else "Export full file") },
-                            onClick = { menuOpen = false; actions.exportSettingsBackup(true) },
-                        )
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text(if (ru) "Сбросить настройки" else "Reset settings", color = MaterialTheme.colorScheme.error) },
-                            enabled = state.editable,
-                            onClick = { menuOpen = false; confirmReset = true },
-                        )
+                        when (submenu) {
+                            SettingsSubmenu.ROOT -> {
+                                DropdownMenuItem(
+                                    text = { Text(if (ru) "Импорт настроек" else "Import settings") },
+                                    trailingIcon = { Icon(painterResource(R.drawable.native_chevron), null, Modifier.size(18.dp)) },
+                                    enabled = state.editable,
+                                    onClick = { submenu = SettingsSubmenu.IMPORT },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (ru) "Экспорт настроек" else "Export settings") },
+                                    trailingIcon = { Icon(painterResource(R.drawable.native_chevron), null, Modifier.size(18.dp)) },
+                                    onClick = { submenu = SettingsSubmenu.EXPORT },
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text(if (ru) "Сбросить настройки" else "Reset settings", color = MaterialTheme.colorScheme.error) },
+                                    enabled = state.editable,
+                                    onClick = { menuOpen = false; confirmReset = true },
+                                )
+                            }
+                            SettingsSubmenu.IMPORT -> {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(painterResource(R.drawable.native_back_arrow), null, Modifier.size(18.dp)) },
+                                    text = { Text(if (ru) "Назад" else "Back") },
+                                    onClick = { submenu = SettingsSubmenu.ROOT },
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text(if (ru) "Из буфера обмена" else "From clipboard") },
+                                    enabled = state.editable,
+                                    onClick = { menuOpen = false; confirmImportClip = true },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (ru) "Из файла" else "From file") },
+                                    enabled = state.editable,
+                                    onClick = { menuOpen = false; actions.importSettingsBackup() },
+                                )
+                            }
+                            SettingsSubmenu.EXPORT -> {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(painterResource(R.drawable.native_back_arrow), null, Modifier.size(18.dp)) },
+                                    text = { Text(if (ru) "Назад" else "Back") },
+                                    onClick = { submenu = SettingsSubmenu.ROOT },
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text(if (ru) "В буфер (без паролей)" else "Copy anonymous") },
+                                    onClick = { menuOpen = false; actions.exportSettingsToClipboard(false) },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (ru) "В файл (без паролей)" else "Export anonymous file") },
+                                    onClick = { menuOpen = false; actions.exportSettingsBackup(false) },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (ru) "В буфер (полные)" else "Copy full") },
+                                    onClick = { menuOpen = false; actions.exportSettingsToClipboard(true) },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (ru) "В файл (полные)" else "Export full file") },
+                                    onClick = { menuOpen = false; actions.exportSettingsBackup(true) },
+                                )
+                            }
+                        }
                     }
                 }
             },
         )
-        Column(
-            Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(top = 8.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            SettingsCardItem(
-                title = if (ru) "Профили" else "Profiles",
-                summary = "${state.profiles.entries.size} · ${state.profiles.subscriptions.size} " + (if (ru) "подписок" else "subs"),
-                icon = R.drawable.settings_view_list,
-            ) { onNavigate(PAGE_PROFILES) }
-
-            SettingsCardItem(
-                title = if (ru) "Общие настройки" else "General",
-                summary = (if (ru) state.themeMode.labelRu else state.themeMode.labelEn) + " · " +
-                    (if (ru) state.accent.labelRu else state.accent.labelEn),
-                icon = R.drawable.settings_layers,
-            ) { onNavigate(PAGE_GENERAL) }
-
-            if (state.profiles.entries.size >= 2) {
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            Column(
+                Modifier
+                    .widthIn(max = 680.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 8.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 SettingsCardItem(
-                    title = if (ru) "Цепочка прокси" else "Proxy chain",
-                    summary = if (state.chain.enabled) (if (ru) "Включена" else "Enabled") else (if (ru) "Одиночный сервер" else "Single hop"),
-                    icon = R.drawable.settings_webhook,
-                ) { onNavigate(PAGE_CHAIN) }
+                    title = if (ru) "Профили" else "Profiles",
+                    icon = R.drawable.settings_view_list,
+                ) { onNavigate(PAGE_PROFILES) }
+
+                SettingsCardItem(
+                    title = if (ru) "Общие" else "General",
+                    icon = R.drawable.settings_layers,
+                ) { onNavigate(PAGE_GENERAL) }
+
+                if (state.profiles.entries.size >= 2) {
+                    SettingsCardItem(
+                        title = if (ru) "Цепочка подключения" else "Connection chain",
+                        summary = if (state.chain.enabled) (if (ru) "Включена" else "Enabled") else (if (ru) "Выкл." else "Off"),
+                        icon = R.drawable.settings_webhook,
+                    ) { onNavigate(PAGE_CHAIN) }
+                }
+
+                SettingsCardItem(
+                    title = if (ru) "Туннель" else "Tunnel",
+                    icon = R.drawable.native_route,
+                ) { onNavigate(PAGE_TUNNEL) }
+
+                SettingsCardItem(
+                    title = "DNS",
+                    icon = R.drawable.settings_dns,
+                ) { onNavigate(PAGE_DNS) }
+
+                SettingsCardItem(
+                    title = if (ru) "Входящие и раздача Wi-Fi" else "Inbound & Wi-Fi sharing",
+                    icon = R.drawable.settings_input,
+                ) { onNavigate(PAGE_INBOUND) }
+
+                SettingsCardItem(
+                    title = if (ru) "Диагностика сети" else "Network diagnostics",
+                    icon = R.drawable.home_health,
+                ) { onNavigate(PAGE_DIAGNOSTICS) }
+
+                SettingsCardItem(
+                    title = if (ru) "Журнал" else "Logs",
+                    icon = R.drawable.settings_description,
+                ) { onNavigate(PAGE_LOGS) }
+
+                SettingsCardItem(
+                    title = if (ru) "О приложении" else "About",
+                    icon = R.drawable.settings_info,
+                ) { onNavigate(PAGE_ABOUT) }
             }
-
-            SettingsCardItem(
-                title = if (ru) "Туннель" else "Tunnel",
-                summary = "MTU ${state.tunnelSettings.mtu} · ${if (state.tunnelSettings.ipv6) "IPv4/IPv6" else "IPv4"}",
-                icon = R.drawable.native_inbound_tun,
-            ) { onNavigate(PAGE_TUNNEL) }
-
-            SettingsCardItem(
-                title = "DNS",
-                summary = "${state.tunnelSettings.dns4} · ${state.tunnelSettings.dns6}",
-                icon = R.drawable.settings_dns,
-            ) { onNavigate(PAGE_DNS) }
-
-            SettingsCardItem(
-                title = if (ru) "Входящие и раздача Wi-Fi" else "Inbound & Wi-Fi sharing",
-                summary = if (state.lanConfig.enabled) (if (ru) "Порт ${state.lanConfig.port}" else "Port ${state.lanConfig.port}")
-                else (if (ru) "Выключена" else "Off"),
-                icon = R.drawable.settings_input,
-            ) { onNavigate(PAGE_INBOUND) }
-
-            SettingsCardItem(
-                title = if (ru) "Диагностика сети" else "Network checks",
-                summary = if (ru) "Белые списки, сервисы и утечки" else "Allowlist, services and leaks",
-                icon = R.drawable.home_health,
-            ) { onNavigate(PAGE_DIAGNOSTICS) }
-
-            SettingsCardItem(
-                title = if (ru) "Журнал подключения" else "Logs",
-                summary = "${state.logs.size} " + (if (ru) "записей" else "entries"),
-                icon = R.drawable.settings_description,
-            ) { onNavigate(PAGE_LOGS) }
-
-            SettingsCardItem(
-                title = if (ru) "Резервная копия профилей" else "Profiles backup",
-                summary = if (ru) "Сохранить или восстановить JSON" else "Export or restore JSON",
-                icon = R.drawable.native_file,
-                enabled = state.editable,
-            ) { backupMenu = true }
-
-            SettingsCardItem(
-                title = if (ru) "О приложении" else "About",
-                summary = "VetrOFF Client ${state.versionName}",
-                icon = R.drawable.settings_info,
-            ) { onNavigate(PAGE_ABOUT) }
         }
-    }
-
-    if (backupMenu) {
-        AlertDialog(
-            onDismissRequest = { backupMenu = false },
-            title = { Text(if (ru) "Резервная копия профилей" else "Profiles backup") },
-            text = {
-                Text(
-                    if (ru) "Файл содержит ссылки и пароли профилей и подписок. Храните его в защищённом месте."
-                    else "Backup file includes profile credentials and subscription URLs. Store safely."
-                )
-            },
-            confirmButton = {
-                NativeTextButton(onClick = { backupMenu = false; actions.exportProfilesBackup() }) {
-                    Text(if (ru) "Сохранить копию" else "Export")
-                }
-            },
-            dismissButton = {
-                NativeTextButton(onClick = { backupMenu = false; actions.restoreProfilesBackup() }) {
-                    Text(if (ru) "Восстановить" else "Restore")
-                }
-            },
-        )
     }
 
     if (confirmImportClip) {
@@ -270,8 +267,8 @@ internal fun SettingsOverviewScreen(
 @Composable
 private fun SettingsCardItem(
     title: String,
-    summary: String,
     icon: Int,
+    summary: String? = null,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
@@ -280,7 +277,36 @@ private fun SettingsCardItem(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    summary: String? = null,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.38f)
+            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+            .heightIn(min = if (summary == null) 56.dp else 68.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            if (!summary.isNullOrBlank()) {
+                Text(summary, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+            }
+        }
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.width(60.dp))
+    }
+}
+
+/** Exact 1:1 port of hiddify-app's NativeSettingsScreen (APP category) using M3 Cards + RadioButton picker dialogs. */
 @Composable
 internal fun GeneralSettingsScreen(
     state: VetroffUiState,
@@ -289,143 +315,199 @@ internal fun GeneralSettingsScreen(
 ) {
     val context = LocalContext.current
     val ru = AppLocale.isRussian(context)
-    val scheme = MaterialTheme.colorScheme
+    var languagePickerOpen by rememberSaveable { mutableStateOf(false) }
+    var themePickerOpen by rememberSaveable { mutableStateOf(false) }
+    var accentPickerOpen by rememberSaveable { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
-        NativePageHeader(if (ru) "Общие настройки" else "General settings", onBack)
+        NativePageHeader(if (ru) "Общие" else "General", onBack)
         Column(
             Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
+                .padding(top = 8.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Theme selector
-            NativeSurface(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(if (ru) "Тема оформления" else "Theme", style = MaterialTheme.typography.titleMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (mode in ThemeMode.entries) {
-                            FilterChip(
-                                selected = state.themeMode == mode,
-                                onClick = { actions.setThemeMode(mode) },
-                                label = { Text(if (ru) mode.labelRu else mode.labelEn) },
-                            )
-                        }
-                    }
-                }
+            Card(Modifier.fillMaxWidth()) {
+                NativePreferenceValueRow(
+                    title = if (ru) "Язык" else "Language",
+                    value = if (ru) state.language.labelRu else state.language.labelEn,
+                    icon = R.drawable.native_route,
+                ) { languagePickerOpen = true }
+                HorizontalDivider(Modifier.padding(start = 56.dp))
+                NativePreferenceValueRow(
+                    title = if (ru) "Тема" else "Theme",
+                    value = if (ru) state.themeMode.labelRu else state.themeMode.labelEn,
+                    icon = R.drawable.settings_layers,
+                ) { themePickerOpen = true }
+                HorizontalDivider(Modifier.padding(start = 56.dp))
+                NativePreferenceValueRow(
+                    title = if (ru) "Акцентный цвет" else "Accent color",
+                    value = if (ru) state.accent.labelRu else state.accent.labelEn,
+                    icon = R.drawable.home_tune,
+                ) { accentPickerOpen = true }
+                HorizontalDivider(Modifier.padding(start = 56.dp))
+                NativePreferenceValueRow(
+                    title = if (ru) "Уведомления VPN" else "VPN notifications",
+                    value = if (state.notificationsEnabled) {
+                        if (ru) "Включены · Настройки Android" else "Enabled · Android settings"
+                    } else {
+                        if (ru) "Выключены · Разрешить в Android" else "Off · Allow in Android"
+                    },
+                    icon = R.drawable.native_shield,
+                ) { actions.openNotificationSettings() }
+                HorizontalDivider(Modifier.padding(start = 56.dp))
+                NativePreferenceValueRow(
+                    title = if (ru) "Оптимизация батареи" else "Battery optimization",
+                    value = if (ru) "Настройки Android" else "Android settings",
+                    icon = R.drawable.privacy_security,
+                ) { actions.openBatterySettings() }
             }
 
-            // 9 Accent Color Swatches (matches hiddify-app's NativeAccentColor palette)
-            NativeSurface(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(if (ru) "Акцентный цвет" else "Accent color", style = MaterialTheme.typography.titleMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        for (choice in AccentChoice.entries) {
-                            val selected = state.accent == choice
-                            Box(
-                                Modifier
-                                    .size(42.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(choice.previewColor))
-                                    .border(
-                                        width = if (selected) 3.dp else 1.dp,
-                                        color = if (selected) scheme.onSurface else scheme.outlineVariant,
-                                        shape = CircleShape,
-                                    )
-                                    .clickable { actions.setAccent(choice) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (selected) {
-                                    Icon(painterResource(R.drawable.native_check), null, Modifier.size(20.dp), tint = Color.Black)
-                                }
-                            }
-                        }
-                    }
-                    Text(
-                        if (ru) state.accent.labelRu else state.accent.labelEn,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant,
-                    )
-                }
+            Card(Modifier.fillMaxWidth()) {
+                SettingSwitchRow(
+                    title = if (ru) "Тактильный отклик" else "Haptic feedback",
+                    summary = if (ru) "Вибрация при подключении и отключении" else "Vibrate on connect and disconnect",
+                    checked = state.haptics,
+                    onChange = actions::setHaptics,
+                )
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                SettingSwitchRow(
+                    title = if (ru) "Уменьшение движения" else "Reduce motion",
+                    summary = if (ru) "Отключить анимации заставки и кнопки" else "Disable splash and motion animations",
+                    checked = state.reduceMotion,
+                    onChange = actions::setReduceMotion,
+                )
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                SettingSwitchRow(
+                    title = if (ru) "Динамическое уведомление" else "Dynamic notification",
+                    summary = if (ru) "Показывать активный сервер и протокол" else "Show active server and protocol",
+                    checked = state.dynamicNotification,
+                    onChange = actions::setDynamicNotification,
+                )
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                SettingSwitchRow(
+                    title = if (ru) "Автообновление подписок" else "Auto-refresh subscriptions",
+                    summary = if (ru) "Фоновое обновление по расписанию" else "Background refresh on schedule",
+                    checked = state.subscriptionsAutoUpdate,
+                    onChange = actions::setSubscriptionsAutoUpdate,
+                )
             }
 
-            // Language selector
-            NativeSurface(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(if (ru) "Язык интерфейса" else "Language", style = MaterialTheme.typography.titleMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (lang in AppLanguage.entries) {
-                            FilterChip(
-                                selected = state.language == lang,
-                                onClick = { actions.setLanguage(lang) },
-                                label = { Text(if (ru) lang.labelRu else lang.labelEn) },
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Behavior toggles
-            NativeSurface(Modifier.fillMaxWidth()) {
-                Column {
-                    NativeSwitchRow(
-                        title = if (ru) "Тактильный отклик" else "Haptic feedback",
-                        summary = if (ru) "Вибрация при подключении и отключении" else "Vibrate on connect and disconnect",
-                        icon = R.drawable.native_power,
-                        checked = state.haptics,
-                        enabled = true,
-                        onChange = actions::setHaptics,
-                    )
-                    HorizontalDivider(Modifier.padding(start = 74.dp), color = scheme.outlineVariant.copy(alpha = 0.4f))
-                    NativeSwitchRow(
-                        title = if (ru) "Уменьшение движения" else "Reduce motion",
-                        summary = if (ru) "Отключить анимации заставки и кнопки" else "Disable splash and motion animations",
-                        icon = R.drawable.native_settings,
-                        checked = state.reduceMotion,
-                        enabled = true,
-                        onChange = actions::setReduceMotion,
-                    )
-                    HorizontalDivider(Modifier.padding(start = 74.dp), color = scheme.outlineVariant.copy(alpha = 0.4f))
-                    NativeSettingsLink(
-                        title = if (ru) "Уведомления VPN" else "VPN notifications",
-                        summary = if (state.notificationsEnabled) {
-                            if (ru) "Включены · Настройки Android" else "Enabled · Android settings"
-                        } else if (ru) "Выключены · Разрешить в Android" else "Off · Allow in Android",
-                        icon = R.drawable.native_shield,
-                        onClick = actions::openNotificationSettings,
-                    )
-                    HorizontalDivider(Modifier.padding(start = 74.dp), color = scheme.outlineVariant.copy(alpha = 0.4f))
-                    NativeSwitchRow(
-                        title = if (ru) "Динамическое уведомление" else "Dynamic notification",
-                        summary = if (ru) "Показывать активный сервер и протокол" else "Show active server and protocol",
-                        icon = R.drawable.native_info,
-                        checked = state.dynamicNotification,
-                        enabled = true,
-                        onChange = actions::setDynamicNotification,
-                    )
-                    HorizontalDivider(Modifier.padding(start = 74.dp), color = scheme.outlineVariant.copy(alpha = 0.4f))
-                    NativeSettingsLink(
-                        title = if (ru) "Оптимизация батареи" else "Battery optimization",
-                        icon = R.drawable.privacy_security,
-                        onClick = actions::openBatterySettings,
-                    )
-                    HorizontalDivider(Modifier.padding(start = 74.dp), color = scheme.outlineVariant.copy(alpha = 0.4f))
-                    NativeSwitchRow(
-                        title = if (ru) "Автообновление подписок" else "Auto-refresh subscriptions",
-                        summary = if (ru) "Фоновое обновление по расписанию" else "Background refresh on schedule",
-                        icon = R.drawable.native_arrow_down,
-                        checked = state.subscriptionsAutoUpdate,
-                        enabled = true,
-                        onChange = actions::setSubscriptionsAutoUpdate,
-                    )
-                }
+            Card(Modifier.fillMaxWidth()) {
+                NativePreferenceValueRow(
+                    title = if (ru) "Экспорт профилей и подписок" else "Export profiles & subscriptions",
+                    value = if (ru) "Сохранить резервную копию JSON" else "Save JSON backup",
+                    icon = R.drawable.native_file,
+                    enabled = state.editable,
+                ) { actions.exportProfilesBackup() }
+                HorizontalDivider(Modifier.padding(start = 56.dp))
+                NativePreferenceValueRow(
+                    title = if (ru) "Восстановить профили из копии" else "Restore profiles from backup",
+                    value = if (ru) "Загрузить файл JSON" else "Load JSON file",
+                    icon = R.drawable.privacy_restore,
+                    enabled = state.editable,
+                ) { actions.restoreProfilesBackup() }
             }
         }
     }
+
+    if (languagePickerOpen) {
+        AlertDialog(
+            onDismissRequest = { languagePickerOpen = false },
+            title = { Text(if (ru) "Язык" else "Language") },
+            text = {
+                Column {
+                    AppLanguage.entries.forEach { lang ->
+                        val selected = lang == state.language
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .selectable(selected = selected, role = Role.RadioButton) {
+                                    actions.setLanguage(lang)
+                                    languagePickerOpen = false
+                                }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = selected, onClick = null)
+                            Spacer(Modifier.width(12.dp))
+                            Text(if (ru) lang.labelRu else lang.labelEn, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = { NativeTextButton(onClick = { languagePickerOpen = false }) { Text(if (ru) "Отмена" else "Cancel") } },
+        )
+    }
+
+    if (themePickerOpen) {
+        AlertDialog(
+            onDismissRequest = { themePickerOpen = false },
+            title = { Text(if (ru) "Тема" else "Theme") },
+            text = {
+                Column {
+                    ThemeMode.entries.forEach { mode ->
+                        val selected = mode == state.themeMode
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .selectable(selected = selected, role = Role.RadioButton) {
+                                    actions.setThemeMode(mode)
+                                    themePickerOpen = false
+                                }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = selected, onClick = null)
+                            Spacer(Modifier.width(12.dp))
+                            Text(if (ru) mode.labelRu else mode.labelEn, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = { NativeTextButton(onClick = { themePickerOpen = false }) { Text(if (ru) "Отмена" else "Cancel") } },
+        )
+    }
+
+    if (accentPickerOpen) {
+        AlertDialog(
+            onDismissRequest = { accentPickerOpen = false },
+            title = { Text(if (ru) "Акцентный цвет" else "Accent color") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    AccentChoice.entries.forEach { color ->
+                        val selected = color == state.accent
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .selectable(selected = selected, role = Role.RadioButton) {
+                                    actions.setAccent(color)
+                                    accentPickerOpen = false
+                                }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = selected, onClick = null)
+                            Spacer(Modifier.width(12.dp))
+                            Box(
+                                Modifier
+                                    .size(18.dp)
+                                    .background(Color(color.previewColor), CircleShape),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(if (ru) color.labelRu else color.labelEn, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = { NativeTextButton(onClick = { accentPickerOpen = false }) { Text(if (ru) "Отмена" else "Cancel") } },
+        )
+    }
 }
 
+/** Exact 1:1 port of hiddify-app's NativeTunnelOptionsScreen (Card + IPv6 RadioDialog + MTU Preset Dialog). */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TunnelSettingsScreen(
     state: VetroffUiState,
@@ -435,8 +517,9 @@ internal fun TunnelSettingsScreen(
     val context = LocalContext.current
     val ru = AppLocale.isRussian(context)
     val settings = state.tunnelSettings
-    var mtuSlider by remember(settings.mtu) { mutableFloatStateOf(settings.mtu.toFloat()) }
     val isVetroff = state.activeOrSelectedProfile?.protocol == Protocol.VETROFF
+    var ipv6Dialog by rememberSaveable { mutableStateOf(false) }
+    var mtuDialog by rememberSaveable { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
         NativePageHeader(if (ru) "Туннель" else "Tunnel", onBack)
@@ -444,76 +527,132 @@ internal fun TunnelSettingsScreen(
             Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(top = 8.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            NativeSurface(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("MTU", style = MaterialTheme.typography.titleMedium)
-                        Text("${mtuSlider.roundToInt()}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                    }
-                    Slider(
-                        value = mtuSlider,
-                        onValueChange = { mtuSlider = it },
-                        onValueChangeFinished = {
-                            val v = mtuSlider.roundToInt().coerceIn(TunnelSettings.MTU_RANGE)
-                            if (v != settings.mtu) actions.saveTunnelSettings(settings.copy(mtu = v))
-                        },
-                        valueRange = 1280f..1500f,
-                        enabled = !state.busy,
-                    )
-                    Text(
-                        if (ru) "Диапазон 1280–1500. По умолчанию 1500." else "Range 1280–1500. Default 1500.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            NativeSurface(Modifier.fillMaxWidth()) {
-                Column {
-                    NativeSwitchRow(
-                        title = "IPv6",
-                        summary = if (isVetroff) (if (ru) "VetroffProxy всегда двухстековый" else "VetroffProxy is dual-stack")
-                        else if (settings.ipv6) (if (ru) "IPv4 + IPv6 через VPN" else "IPv4 + IPv6 via VPN")
-                        else (if (ru) "Только IPv4 (блокировка IPv6 для VPN-приложений)" else "IPv4-only (blocks IPv6 for VPN apps)"),
-                        icon = R.drawable.native_inbound_tun,
-                        checked = settings.ipv6 || isVetroff,
-                        enabled = !state.busy && !isVetroff,
-                    ) { actions.saveTunnelSettings(settings.copy(ipv6 = it)) }
-
-                    HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-
-                    NativeSwitchRow(
-                        title = if (ru) "Автовосстановление VPN" else "VPN auto-recovery",
-                        summary = if (ru) "До 4 попыток пересоздания туннеля после обрыва ядра или смены сети"
-                        else "Up to 4 retries after core failure or network return",
-                        icon = R.drawable.native_refresh,
-                        checked = settings.autoRecover || settings.autoBalance,
-                        enabled = !state.busy && !settings.autoBalance,
-                    ) { actions.saveTunnelSettings(settings.copy(autoRecover = it)) }
-
-                    HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-
-                    NativeSwitchRow(
-                        title = if (ru) "VetroffProxy: только TCP" else "VetroffProxy: TCP-only",
-                        summary = if (ru) "Отключить UDP внутри туннеля. HTTP/3 по-прежнему использует UDP."
-                        else "Disable UDP inside the tunnel. HTTP/3 still uses UDP.",
-                        icon = R.drawable.settings_layers,
-                        checked = settings.vetroffTcpOnly,
-                        enabled = !state.busy,
-                    ) { actions.saveTunnelSettings(settings.copy(vetroffTcpOnly = it)) }
-                }
+            Card(Modifier.fillMaxWidth()) {
+                NativePreferenceValueRow(
+                    title = "IPv6",
+                    value = when {
+                        isVetroff -> if (ru) "IPv4 + IPv6 (VetroffProxy)" else "IPv4 + IPv6 (VetroffProxy)"
+                        settings.ipv6 -> if (ru) "Предпочитать IPv4 + IPv6" else "Dual-stack (IPv4 + IPv6)"
+                        else -> if (ru) "Только IPv4" else "IPv4 only"
+                    },
+                    icon = R.drawable.native_route,
+                    enabled = !state.busy && !isVetroff,
+                ) { ipv6Dialog = true }
+                HorizontalDivider(Modifier.padding(start = 56.dp))
+                NativePreferenceValueRow(
+                    title = "MTU",
+                    value = "${settings.mtu}",
+                    icon = R.drawable.native_inbound_tun,
+                    enabled = !state.busy,
+                ) { mtuDialog = true }
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                SettingSwitchRow(
+                    title = if (ru) "Автовосстановление VPN" else "VPN auto-recovery",
+                    summary = if (settings.autoBalance) {
+                        if (ru) "Включено вместе с автовыбором сервера" else "Enabled with automatic server selection"
+                    } else if (ru) "До 4 попыток пересоздания туннеля после обрыва" else "Up to 4 retries after interruption",
+                    checked = settings.autoRecover || settings.autoBalance,
+                    enabled = !state.busy && !settings.autoBalance,
+                ) { actions.saveTunnelSettings(settings.copy(autoRecover = it)) }
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                SettingSwitchRow(
+                    title = if (ru) "VetroffProxy: только TCP" else "VetroffProxy: TCP-only",
+                    summary = if (ru) "Отключить UDP внутри туннеля. HTTP/3 по-прежнему использует UDP."
+                    else "Disable UDP inside the tunnel. HTTP/3 still uses UDP.",
+                    checked = settings.vetroffTcpOnly,
+                    enabled = !state.busy,
+                ) { actions.saveTunnelSettings(settings.copy(vetroffTcpOnly = it)) }
             }
 
             VetroffCongestionSettings(state, actions, ru)
             PrivacyPending(state, actions, ru)
         }
     }
+
+    if (ipv6Dialog) {
+        AlertDialog(
+            onDismissRequest = { ipv6Dialog = false },
+            title = { Text("IPv6") },
+            text = {
+                Column {
+                    listOf(
+                        false to (if (ru) "Только IPv4 (блокировка IPv6 для VPN-приложений)" else "IPv4 only (block IPv6 for VPN apps)"),
+                        true to (if (ru) "IPv4 + IPv6 через VPN" else "IPv4 + IPv6 via VPN"),
+                    ).forEach { (enabled, label) ->
+                        val selected = settings.ipv6 == enabled
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .selectable(selected = selected, role = Role.RadioButton) {
+                                    actions.saveTunnelSettings(settings.copy(ipv6 = enabled))
+                                    ipv6Dialog = false
+                                }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = selected, onClick = null)
+                            Spacer(Modifier.width(12.dp))
+                            Text(label, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = { NativeTextButton(onClick = { ipv6Dialog = false }) { Text(if (ru) "Отмена" else "Cancel") } },
+        )
+    }
+
+    if (mtuDialog) {
+        var input by remember { mutableStateOf(settings.mtu.toString()) }
+        var err by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { mtuDialog = false },
+            title = { Text("MTU") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) { input = it; err = null } },
+                        label = { Text("1280–1500") },
+                        singleLine = true,
+                        isError = err != null,
+                        supportingText = err?.let { m -> { Text(m) } },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(1280, 1400, 1420, 1500).forEach { preset ->
+                            FilterChip(
+                                selected = input == preset.toString(),
+                                onClick = { input = preset.toString(); err = null },
+                                label = { Text("$preset") },
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                NativeTextButton(onClick = {
+                    val v = input.toIntOrNull()
+                    if (v == null || v !in TunnelSettings.MTU_RANGE) err = "1280–1500"
+                    else { actions.saveTunnelSettings(settings.copy(mtu = v)); mtuDialog = false }
+                }) { Text("OK") }
+            },
+            dismissButton = {
+                Row {
+                    NativeTextButton(onClick = {
+                        actions.saveTunnelSettings(settings.copy(mtu = TunnelSettings.DEFAULT.mtu))
+                        mtuDialog = false
+                    }) { Text(if (ru) "Сброс" else "Reset") }
+                    NativeTextButton(onClick = { mtuDialog = false }) { Text(if (ru) "Отмена" else "Cancel") }
+                }
+            },
+        )
+    }
 }
 
+/** Exact 1:1 port of hiddify-app's NativeDnsOptionsScreen (edge-to-edge NativePreferenceTiles + preset dialogs). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DnsSettingsScreen(
@@ -524,15 +663,9 @@ internal fun DnsSettingsScreen(
     val context = LocalContext.current
     val ru = AppLocale.isRussian(context)
     val settings = state.tunnelSettings
-    var dns4 by remember(settings.dns4) { mutableStateOf(settings.dns4) }
-    var dns6 by remember(settings.dns6) { mutableStateOf(settings.dns6) }
-    var err by remember { mutableStateOf<String?>(null) }
-    val presets = listOf(
-        Triple("Quad9", "9.9.9.9", "2620:fe::fe"),
-        Triple("Cloudflare", "1.1.1.1", "2606:4700:4700::1111"),
-        Triple("Google", "8.8.8.8", "2001:4860:4860::8888"),
-        Triple("AdGuard", "94.140.14.14", "2a10:50c0::ad1:ff"),
-    )
+    var editV4 by rememberSaveable { mutableStateOf(false) }
+    var editV6 by rememberSaveable { mutableStateOf(false) }
+    val ipv6Enabled = settings.ipv6 || state.profiles.selected?.protocol == Protocol.VETROFF
 
     Column(Modifier.fillMaxSize()) {
         NativePageHeader("DNS", onBack)
@@ -540,79 +673,134 @@ internal fun DnsSettingsScreen(
             Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(bottom = 28.dp),
         ) {
-            PrivacyPending(state, actions, ru)
+            if (state.privacyPending) {
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    PrivacyPending(state, actions, ru)
+                }
+            }
             if (state.profiles.selected?.protocol == Protocol.NAIVE) {
-                NativeSurface(Modifier.fillMaxWidth()) {
-                    Text(
-                        if (ru) "NaiveProxy использует встроенный DNS моста (mapdns). Настройки ниже применяются к VetroffProxy, Sudoku, Hysteria2 и Mieru."
-                        else "NaiveProxy uses built-in mapdns. Settings below apply to VetroffProxy, Sudoku, Hysteria2, and Mieru.",
-                        Modifier.padding(16.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    if (ru) "NaiveProxy использует встроенный DNS моста (mapdns). Настройки ниже применяются к VetroffProxy, Sudoku, Hysteria2 и Mieru."
+                    else "NaiveProxy uses built-in mapdns. Settings below apply to VetroffProxy, Sudoku, Hysteria2, and Mieru.",
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-            NativeSurface(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(if (ru) "Быстрый выбор DNS" else "DNS presets", style = MaterialTheme.typography.titleMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for ((label, v4, v6) in presets) {
-                            FilterChip(
-                                selected = dns4 == v4 && dns6 == v6,
-                                enabled = !state.busy,
-                                onClick = {
-                                    dns4 = v4; dns6 = v6; err = null
-                                    actions.saveTunnelSettings(settings.copy(dns4 = v4, dns6 = v6))
-                                },
-                                label = { Text(label) },
-                            )
-                        }
-                    }
-                }
-            }
-            NativeSurface(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = dns4,
-                        onValueChange = { dns4 = it; err = null },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("DNS IPv4") },
-                        enabled = !state.busy,
-                        singleLine = true,
-                    )
-                    OutlinedTextField(
-                        value = dns6,
-                        onValueChange = { dns6 = it; err = null },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("DNS IPv6") },
-                        enabled = !state.busy && (settings.ipv6 || state.profiles.selected?.protocol == Protocol.VETROFF),
-                        singleLine = true,
-                    )
-                    err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                    NativeButton(
-                        onClick = {
-                            val c4 = dns4.trim()
-                            val c6 = dns6.trim()
-                            if (!TunnelSettings.validDns(c4, false)) err = if (ru) "Некорректный IPv4" else "Invalid IPv4"
-                            else if (!TunnelSettings.validDns(c6, true)) err = if (ru) "Некорректный IPv6" else "Invalid IPv6"
-                            else {
-                                actions.saveTunnelSettings(settings.copy(dns4 = c4, dns6 = c6))
-                                actions.toast(if (ru) "DNS сохранён" else "DNS saved")
-                            }
-                        },
-                        enabled = !state.busy,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(if (ru) "Сохранить DNS" else "Save DNS") }
-                }
-            }
+            NativePreferenceTile(
+                title = if (ru) "DNS IPv4 (удалённый)" else "Remote DNS (IPv4)",
+                summary = settings.dns4,
+                icon = R.drawable.native_dns_vpn_lock,
+                enabled = !state.busy,
+                onClick = { editV4 = true },
+            )
+            HorizontalDivider(Modifier.padding(start = 56.dp))
+            NativePreferenceTile(
+                title = if (ru) "DNS IPv6 (удалённый)" else "Remote DNS (IPv6)",
+                summary = settings.dns6,
+                icon = R.drawable.native_dns_sync_alt,
+                enabled = !state.busy && ipv6Enabled,
+                onClick = { editV6 = true },
+            )
         }
+    }
+
+    if (editV4) {
+        DnsInputDialog(
+            title = "DNS IPv4",
+            initial = settings.dns4,
+            defaultValue = TunnelSettings.DEFAULT.dns4,
+            presets = listOf("Quad9" to "9.9.9.9", "Cloudflare" to "1.1.1.1", "Google" to "8.8.8.8", "AdGuard" to "94.140.14.14"),
+            isV6 = false,
+            ru = ru,
+            onSave = { value ->
+                actions.saveTunnelSettings(settings.copy(dns4 = value))
+                editV4 = false
+            },
+            onDismiss = { editV4 = false },
+        )
+    }
+
+    if (editV6) {
+        DnsInputDialog(
+            title = "DNS IPv6",
+            initial = settings.dns6,
+            defaultValue = TunnelSettings.DEFAULT.dns6,
+            presets = listOf(
+                "Quad9" to "2620:fe::fe",
+                "Cloudflare" to "2606:4700:4700::1111",
+                "Google" to "2001:4860:4860::8888",
+                "AdGuard" to "2a10:50c0::ad1:ff",
+            ),
+            isV6 = true,
+            ru = ru,
+            onSave = { value ->
+                actions.saveTunnelSettings(settings.copy(dns6 = value))
+                editV6 = false
+            },
+            onDismiss = { editV6 = false },
+        )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DnsInputDialog(
+    title: String,
+    initial: String,
+    defaultValue: String,
+    presets: List<Pair<String, String>>,
+    isV6: Boolean,
+    ru: Boolean,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var input by remember { mutableStateOf(initial) }
+    var err by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it; err = null },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    isError = err != null,
+                    supportingText = err?.let { m -> { Text(m) } },
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    presets.forEach { (label, addr) ->
+                        FilterChip(
+                            selected = input.trim() == addr,
+                            onClick = { input = addr; err = null },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            NativeTextButton(onClick = {
+                val cleaned = input.trim()
+                if (!TunnelSettings.validDns(cleaned, isV6)) {
+                    err = if (ru) "Некорректный IP-адрес" else "Invalid IP address"
+                } else onSave(cleaned)
+            }) { Text("OK") }
+        },
+        dismissButton = {
+            Row {
+                NativeTextButton(onClick = { onSave(defaultValue) }) { Text(if (ru) "Сброс" else "Reset") }
+                NativeTextButton(onClick = onDismiss) { Text(if (ru) "Отмена" else "Cancel") }
+            }
+        },
+    )
+}
+
+/** Exact 1:1 port of hiddify-app's NativeInboundOptionsScreen (edge-to-edge tiles + inline LAN actions). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun InboundScreen(
@@ -627,103 +815,100 @@ internal fun InboundScreen(
     var portDialog by remember { mutableStateOf(false) }
     var authDialog by remember { mutableStateOf(false) }
     var qrUrl by remember { mutableStateOf<String?>(null) }
+    val ip = state.detectedLanIp
+    val reachable = !LanProxyConfig.isLocalOnly(ip)
 
     Column(Modifier.fillMaxSize()) {
-        NativePageHeader(if (ru) "Входящие и раздача Wi-Fi" else "Inbound & Wi-Fi sharing", onBack)
+        NativePageHeader(if (ru) "Входящие" else "Inbound", onBack)
         Column(
             Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(bottom = 28.dp),
         ) {
-            NativeSurface(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val running = state.lanActive && state.status == ConnectionStatus.READY
-                    Text(
-                        when {
-                            running -> if (ru) "Раздача активна · порт ${lan.port}" else "Sharing active · port ${lan.port}"
-                            lan.enabled -> if (ru) "Включено · запустится вместе с VPN" else "Enabled · starts with VPN"
-                            else -> if (ru) "Раздача выключена" else "LAN sharing off"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        color = if (running) Color(0xFF4CAF50) else MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        "IP: ${state.detectedLanIp ?: (if (ru) "не обнаружен" else "not detected")} · ${if (ru) "Порт" else "Port"}: ${lan.port}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        if (ru) "Смешанный сервер SOCKS5 + HTTP/HTTPS CONNECT. Работает для NaiveProxy, Sudoku, Hysteria2 и Mieru."
-                        else "Mixed SOCKS5 + HTTP/HTTPS CONNECT proxy. Works for NaiveProxy, Sudoku, Hysteria2, and Mieru.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            NativeSurface(Modifier.fillMaxWidth()) {
-                Column {
-                    NativeSwitchRow(
-                        title = if (ru) "Раздача VPN по Wi-Fi / LAN" else "Share VPN over Wi-Fi / LAN",
-                        summary = if (ru) "Принимать подключения из локальной сети" else "Accept local network proxy connections",
-                        icon = R.drawable.native_quick_share,
+            NativePreferenceTile(
+                title = if (ru) "Режим службы" else "Service mode",
+                summary = if (state.lanActive && state.status == ConnectionStatus.READY) {
+                    if (ru) "VPN + LAN-прокси (активен · :${lan.port})" else "VPN + LAN proxy (active · :${lan.port})"
+                } else if (ru) "VPN (TUN)" else "VPN (TUN)",
+                icon = R.drawable.native_inbound_tun,
+            )
+            HorizontalDivider(Modifier.padding(start = 56.dp))
+            NativePreferenceTile(
+                title = if (ru) "Смешанный порт (SOCKS5 / HTTP)" else "Mixed port (SOCKS5 / HTTP)",
+                summary = "${lan.port}",
+                icon = R.drawable.native_inbound_port,
+                enabled = state.editable,
+                onClick = { portDialog = true },
+            )
+            HorizontalDivider(Modifier.padding(start = 56.dp))
+            NativePreferenceTile(
+                title = if (ru) "Логин и пароль прокси" else "Proxy credentials",
+                summary = if (lan.password.isBlank()) (if (ru) "Без пароля" else "No password") else "${lan.username} · ••••••",
+                icon = R.drawable.native_inbound_merge,
+                enabled = state.editable,
+                onClick = { authDialog = true },
+            )
+            HorizontalDivider(Modifier.padding(start = 56.dp))
+            NativePreferenceTile(
+                title = if (ru) "Раздача VPN по Wi-Fi / LAN" else "Share VPN over Wi-Fi / LAN",
+                summary = "IP: ${ip ?: (if (ru) "не обнаружен" else "not detected")} · ${if (ru) "Порт" else "Port"}: ${lan.port}",
+                icon = R.drawable.native_quick_share,
+                enabled = state.editable,
+                onClick = {
+                    val nextEnabled = !lan.enabled
+                    val nextPass = if (nextEnabled && lan.password.isBlank()) {
+                        java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 12)
+                    } else lan.password
+                    actions.saveLanConfig(lan.copy(enabled = nextEnabled, password = nextPass))
+                },
+                trailing = {
+                    Switch(
                         checked = lan.enabled,
+                        onCheckedChange = null,
                         enabled = state.editable,
-                    ) { enabled ->
-                        val next = if (enabled && lan.password.isBlank()) {
-                            lan.copy(enabled = true, password = java.util.UUID.randomUUID().toString().substring(0, 12))
-                        } else lan.copy(enabled = enabled)
-                        actions.saveLanConfig(next)
-                    }
-                    HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    NativeSettingsLink(
-                        title = if (ru) "Порт прокси" else "Proxy port",
-                        icon = R.drawable.native_inbound_port,
-                        summary = "${lan.port}",
-                        enabled = state.editable,
-                        onClick = { portDialog = true },
                     )
-                    HorizontalDivider(Modifier.padding(start = 74.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    NativeSettingsLink(
-                        title = if (ru) "Логин и пароль" else "Credentials",
-                        icon = R.drawable.native_shield,
-                        summary = if (lan.password.isBlank()) (if (ru) "Без пароля" else "No password") else "${lan.username} · ••••••",
-                        enabled = state.editable,
-                        onClick = { authDialog = true },
-                    )
-                }
-            }
-
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val ip = state.detectedLanIp
-                val reachable = !LanProxyConfig.isLocalOnly(ip)
-                NativeElevatedButton(onClick = { actions.copySensitive("HTTP Proxy", lan.httpUrl(ip!!)) }, enabled = reachable) {
-                    Text(if (ru) "Копировать HTTP" else "Copy HTTP")
-                }
+                },
+            )
+            FlowRow(
+                Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 NativeElevatedButton(onClick = { actions.copySensitive("SOCKS5 Proxy", lan.socksUrl(ip!!)) }, enabled = reachable) {
-                    Text(if (ru) "Копировать SOCKS5" else "Copy SOCKS5")
+                    Icon(painterResource(R.drawable.native_quick_link), null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("SOCKS5")
+                }
+                NativeElevatedButton(onClick = { actions.copySensitive("HTTP Proxy", lan.httpUrl(ip!!)) }, enabled = reachable) {
+                    Text("HTTP")
                 }
                 NativeElevatedButton(onClick = { qrUrl = lan.socksUrl(ip!!) }, enabled = reachable) {
+                    Icon(painterResource(R.drawable.native_quick_qr_code), null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text("QR")
                 }
-                NativeOutlinedButton(onClick = actions::refreshLanIp) {
+                NativeTextButton(onClick = actions::refreshLanIp) {
                     Icon(painterResource(R.drawable.native_refresh), null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text(if (ru) "Обновить IP" else "Refresh IP")
                 }
             }
-
-            NativeSurface(Modifier.fillMaxWidth()) {
-                NativeSettingsLink(
-                    title = if (ru) "Инструкция для второго устройства" else "Second device setup guide",
-                    icon = R.drawable.native_wifi_signal,
-                    summary = "Android · Windows · Linux · macOS · iOS / iPadOS",
-                    onClick = onOpenWifiGuide,
-                )
-            }
+            HorizontalDivider(Modifier.padding(start = 56.dp))
+            NativePreferenceTile(
+                title = if (ru) "Как подключить второе устройство" else "Second device setup guide",
+                summary = "Android · Windows · Linux · macOS · iOS / iPadOS",
+                icon = R.drawable.native_wifi_signal,
+                onClick = onOpenWifiGuide,
+                trailing = { Icon(painterResource(R.drawable.native_chevron), null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            )
+            Text(
+                if (ru) "Смешанный сервер SOCKS5 + HTTP/HTTPS CONNECT. Работает для NaiveProxy, Sudoku, Hysteria2 и Mieru."
+                else "Mixed SOCKS5 + HTTP/HTTPS CONNECT proxy. Works for NaiveProxy, Sudoku, Hysteria2, and Mieru.",
+                Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 
@@ -969,29 +1154,45 @@ internal fun ChainScreen(
     var pickExitDialog by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
-        NativePageHeader(if (ru) "Цепочка прокси" else "Proxy chain", onBack)
+        NativePageHeader(if (ru) "Цепочка подключения" else "Connection chain", onBack)
         Column(
             Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(top = 8.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            NativeSurface(Modifier.fillMaxWidth()) {
-                NativeSwitchRow(
-                    title = if (ru) "Включить двухзвенную цепочку" else "Enable two-hop proxy chain",
-                    summary = if (state.chain.enabled && primary != null && activeExit != null) "${primary.name} → ${activeExit.name}"
-                    else (if (ru) "Трафик идёт через входной и выходной серверы" else "Route traffic through entry + exit servers"),
-                    icon = R.drawable.settings_webhook,
-                    checked = state.chain.enabled,
-                    enabled = state.editable,
-                ) { actions.saveChain(state.chain.copy(enabled = it)) }
+            Card(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    NativeChainMotionIcon(extraSecurity = true, active = state.chain.enabled && state.status == ConnectionStatus.READY)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(if (ru) "Двухзвенная цепочка" else "Two-hop proxy chain", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            if (state.chain.enabled && primary != null && activeExit != null) "${primary.name} → ${activeExit.name}"
+                            else (if (ru) "Трафик идёт через входной и выходной серверы" else "Route traffic through entry + exit servers"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = state.chain.enabled,
+                        enabled = state.editable,
+                        onCheckedChange = { actions.saveChain(state.chain.copy(enabled = it)) },
+                    )
+                }
             }
 
-            NativeSurface(Modifier.fillMaxWidth()) {
+            Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(if (ru) "1. Входной сервер (выбранный профиль)" else "1. Entry hop (selected profile)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        if (ru) "1. Входной сервер (основной профиль)" else "1. Entry hop (main profile)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                     Text(primary?.name ?: "—", style = MaterialTheme.typography.titleMedium)
                     val entryOk = primary != null && ChainConfig.canBeEntry(primary.protocol)
                     Text(
@@ -1004,23 +1205,19 @@ internal fun ChainScreen(
                         color = if (entryOk) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
                     )
                 }
-            }
-
-            NativeSurface(Modifier.fillMaxWidth()) {
-                NativeSettingsLink(
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                NativePreferenceValueRow(
                     title = if (ru) "2. Выходной сервер (конечный IP)" else "2. Exit hop (final IP)",
-                    icon = R.drawable.native_flash,
-                    summary = activeExit?.let { "${it.name} · ${it.protocol.label}" }
+                    value = activeExit?.let { "${it.name} · ${it.protocol.label}" }
                         ?: if (exitCandidates.isEmpty()) (if (ru) "Добавьте профиль Sudoku или Mieru (TCP)" else "Add a Sudoku or Mieru TCP profile")
                         else (if (ru) "Выбрать (${exitCandidates.size} доступно)" else "Tap to choose (${exitCandidates.size} available)"),
+                    icon = R.drawable.native_flash,
                     enabled = state.editable && exitCandidates.isNotEmpty(),
-                    onClick = { pickExitDialog = true },
-                )
+                ) { pickExitDialog = true }
             }
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.large,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

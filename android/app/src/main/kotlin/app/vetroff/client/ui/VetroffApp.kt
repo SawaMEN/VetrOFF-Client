@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.vetroff.client.AppLocale
 import app.vetroff.client.R
@@ -109,7 +110,7 @@ internal fun VetroffApp(
     BackHandler(enabled = page != PAGE_HOME) { goBack() }
 
     val density = LocalDensity.current
-    var navBarHeight by androidx.compose.runtime.remember { mutableStateOf(88.dp) }
+    var navBarHeight by androidx.compose.runtime.remember { mutableStateOf(80.dp) }
     val isRootTab = page in setOf(PAGE_HOME, PAGE_PRIVACY, PAGE_SETTINGS)
 
     Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
@@ -118,69 +119,63 @@ internal fun VetroffApp(
             direction = navDirection,
             modifier = Modifier.fillMaxSize(),
         ) { visible ->
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .padding(bottom = if (visible in setOf(PAGE_HOME, PAGE_PRIVACY, PAGE_SETTINGS)) navBarHeight else 0.dp),
-                contentAlignment = Alignment.TopCenter,
-            ) {
-                Box(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
-                    when (visible) {
-                        PAGE_HOME -> HomeScreen(
-                            state = state,
-                            actions = actions,
-                            onOpenAddProfile = { addProfileOpen = true },
-                            onOpenProfilesSheet = { profilesSheetOpen = true },
-                            onOpenServersSheet = { serversSheetOpen = true },
-                            onOpenQuickSettings = { actions.refreshLanIp(); quickSettingsOpen = true },
-                            onOpenDiagnostics = { navigate(PAGE_DIAGNOSTICS) },
-                            onOpenConnection = { connectionOpen = true },
-                            onOpenAbout = { navigate(PAGE_ABOUT) },
-                            onOpenChain = { navigate(PAGE_CHAIN) },
-                        )
-                        PAGE_PRIVACY -> PrivacyOverviewScreen(
-                            state = state,
-                            actions = actions,
-                            scrollState = privacyScroll,
-                            editApps = { mode -> editMode = mode; navigate(PAGE_PER_APP) },
-                            expanded = privacyExpanded.split('|').filter(String::isNotBlank).toSet(),
-                            onToggle = { name ->
-                                val next = privacyExpanded.split('|').filter(String::isNotBlank).toMutableSet()
-                                if (!next.add(name)) next.remove(name)
-                                privacyExpanded = next.joinToString("|")
-                            },
-                            navigate = ::navigate,
-                        )
-                        PAGE_SETTINGS -> SettingsOverviewScreen(
-                            state = state,
-                            actions = actions,
-                            onNavigate = ::navigate,
-                        )
-                        PAGE_PROFILES -> ProfilesScreen(
-                            state = state,
-                            actions = actions,
-                            onOpenDetails = { p -> detailsProfileId = p.id; navigate(PAGE_PROFILE_DETAILS) },
-                            onOpenAdd = { addProfileOpen = true },
-                            onBack = ::goBack,
-                        )
-                        PAGE_PROFILE_DETAILS -> ProfileDetailsScreen(
-                            profileId = detailsProfileId,
-                            state = state,
-                            actions = actions,
-                            onBack = ::goBack,
-                        )
-                        PAGE_PER_APP -> PerAppScreen(state, actions, ::goBack, editMode)
-                        PAGE_REGIONAL_APPS -> RegionalAppsScreen(state, actions, { editMode = state.appRouting.mode; navigate(PAGE_PER_APP) }, ::goBack)
-                        PAGE_GENERAL -> GeneralSettingsScreen(state, actions, ::goBack)
-                        PAGE_TUNNEL -> TunnelSettingsScreen(state, actions, ::goBack)
-                        PAGE_DNS -> DnsSettingsScreen(state, actions, ::goBack)
-                        PAGE_INBOUND -> InboundScreen(state, actions, { navigate(PAGE_WIFI_GUIDE) }, ::goBack)
-                        PAGE_WIFI_GUIDE -> WifiGuideScreen(state, actions, ::goBack)
-                        PAGE_CHAIN -> ChainScreen(state, actions, ::goBack)
-                        PAGE_DIAGNOSTICS -> DiagnosticsScreen(state, actions, { navigate(PAGE_LOGS) }, { connectionOpen = true }, ::goBack)
-                        PAGE_LOGS -> LogsScreen(state, actions, ::goBack)
-                        PAGE_ABOUT -> AboutScreen(state, actions, ::goBack)
-                    }
+            VetroffPageFrame(visible, navBarHeight) {
+                when (visible) {
+                    PAGE_HOME -> HomeScreen(
+                        state = state,
+                        actions = actions,
+                        onOpenAddProfile = { addProfileOpen = true },
+                        onOpenProfilesSheet = { profilesSheetOpen = true },
+                        onOpenServersSheet = { serversSheetOpen = true },
+                        onOpenQuickSettings = { actions.refreshLanIp(); quickSettingsOpen = true },
+                        onOpenDiagnostics = { navigate(PAGE_DIAGNOSTICS) },
+                        onOpenConnection = { connectionOpen = true },
+                        onOpenAbout = { navigate(PAGE_ABOUT) },
+                        onOpenChain = { navigate(PAGE_CHAIN) },
+                        onOpenProfileDetails = { p -> detailsProfileId = p.id; navigate(PAGE_PROFILE_DETAILS) },
+                    )
+                    PAGE_PRIVACY -> PrivacyOverviewScreen(
+                        state = state,
+                        actions = actions,
+                        scrollState = privacyScroll,
+                        editApps = { mode -> editMode = mode; navigate(PAGE_PER_APP) },
+                        expanded = privacyExpanded.split('|').filter(String::isNotBlank).toSet(),
+                        onToggle = { name ->
+                            val next = privacyExpanded.split('|').filter(String::isNotBlank).toMutableSet()
+                            if (!next.add(name)) next.remove(name)
+                            privacyExpanded = next.joinToString("|")
+                        },
+                        navigate = ::navigate,
+                    )
+                    PAGE_SETTINGS -> SettingsOverviewScreen(
+                        state = state,
+                        actions = actions,
+                        onNavigate = ::navigate,
+                    )
+                    PAGE_PROFILES -> ProfilesScreen(
+                        state = state,
+                        actions = actions,
+                        onOpenDetails = { p -> detailsProfileId = p.id; navigate(PAGE_PROFILE_DETAILS) },
+                        onOpenAdd = { addProfileOpen = true },
+                        onBack = ::goBack,
+                    )
+                    PAGE_PROFILE_DETAILS -> ProfileDetailsScreen(
+                        profileId = detailsProfileId,
+                        state = state,
+                        actions = actions,
+                        onBack = ::goBack,
+                    )
+                    PAGE_PER_APP -> PerAppScreen(state, actions, ::goBack, editMode)
+                    PAGE_REGIONAL_APPS -> RegionalAppsScreen(state, actions, { editMode = state.appRouting.mode; navigate(PAGE_PER_APP) }, ::goBack)
+                    PAGE_GENERAL -> GeneralSettingsScreen(state, actions, ::goBack)
+                    PAGE_TUNNEL -> TunnelSettingsScreen(state, actions, ::goBack)
+                    PAGE_DNS -> DnsSettingsScreen(state, actions, ::goBack)
+                    PAGE_INBOUND -> InboundScreen(state, actions, { navigate(PAGE_WIFI_GUIDE) }, ::goBack)
+                    PAGE_WIFI_GUIDE -> WifiGuideScreen(state, actions, ::goBack)
+                    PAGE_CHAIN -> ChainScreen(state, actions, ::goBack)
+                    PAGE_DIAGNOSTICS -> DiagnosticsScreen(state, actions, { navigate(PAGE_LOGS) }, { connectionOpen = true }, ::goBack)
+                    PAGE_LOGS -> LogsScreen(state, actions, { navigate(PAGE_DIAGNOSTICS) }, ::goBack)
+                    PAGE_ABOUT -> AboutScreen(state, actions, ::goBack)
                 }
             }
         }
@@ -211,7 +206,7 @@ internal fun VetroffApp(
                     ) {
                         val tabs = listOf(
                             Triple(PAGE_HOME, R.drawable.native_power, if (ru) "Главная" else "Home"),
-                            Triple(PAGE_PRIVACY, R.drawable.native_shield, if (ru) "Скрытие VPN" else "VPN privacy"),
+                            Triple(PAGE_PRIVACY, R.drawable.native_shield, if (ru) "Скрытие VPN" else "Hide VPN"),
                             Triple(PAGE_SETTINGS, R.drawable.native_settings, if (ru) "Настройки" else "Settings"),
                         )
                         for ((dest, icon, title) in tabs) {
@@ -225,7 +220,7 @@ internal fun VetroffApp(
                                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 ),
-                                icon = { Icon(painterResource(icon), contentDescription = title, Modifier.size(25.dp)) },
+                                icon = { Icon(painterResource(icon), contentDescription = title, Modifier.size(26.dp)) },
                                 label = { Text(title, maxLines = 2, textAlign = TextAlign.Center) },
                             )
                         }
@@ -292,5 +287,33 @@ internal fun VetroffApp(
                 NativeTextButton(onClick = actions::dismissReconnectSwitch) { Text(if (ru) "Отмена" else "Cancel") }
             },
         )
+    }
+}
+
+/** Exact port of hiddify-app's NativePageFrame so edge-to-edge vs inset pages match 1:1. */
+@Composable
+private fun VetroffPageFrame(page: String, navigationBarHeight: Dp, content: @Composable () -> Unit) {
+    val edgeToEdge = page in setOf(
+        PAGE_HOME, PAGE_PRIVACY, PAGE_PROFILES, PAGE_PROFILE_DETAILS, PAGE_SETTINGS,
+        PAGE_ABOUT, PAGE_LOGS, PAGE_DIAGNOSTICS, PAGE_WIFI_GUIDE,
+        PAGE_PER_APP, PAGE_DNS, PAGE_INBOUND,
+    )
+    val fullWidth = page in setOf(PAGE_HOME, PAGE_PROFILES, PAGE_PROFILE_DETAILS, PAGE_SETTINGS)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .padding(
+                top = if (edgeToEdge) 0.dp else 8.dp,
+                bottom = if (page in setOf(PAGE_HOME, PAGE_SETTINGS, PAGE_PRIVACY)) navigationBarHeight else 0.dp,
+            ),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Box(
+            (if (fullWidth) Modifier else Modifier.widthIn(max = 680.dp))
+                .fillMaxSize()
+                .padding(horizontal = if (edgeToEdge) 0.dp else 20.dp),
+        ) {
+            content()
+        }
     }
 }

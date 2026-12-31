@@ -103,7 +103,7 @@ internal data class VetroffUiState(
     val refreshingSubscriptions: Set<String> = emptySet(),
     val readingDocument: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val accent: AccentChoice = AccentChoice.TEAL,
+    val accent: AccentChoice = AccentChoice.GRAY,
     val language: AppLanguage = AppLanguage.SYSTEM,
     val reduceMotion: Boolean = false,
     val haptics: Boolean = true,

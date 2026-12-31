@@ -9,7 +9,7 @@ import org.json.JSONObject
  */
 data class AppSettingsSnapshot(
     val theme: Int = 0,
-    val accent: String = "TEAL",
+    val accent: String = "GRAY",
     val language: String = "SYSTEM",
     val reduceMotion: Boolean = false,
     val haptics: Boolean = true,
@@ -104,7 +104,7 @@ object SettingsTransfer {
         val theme = obj.optInt("theme", 0)
         if (theme !in 0..3) throw JSONException("Invalid theme")
         val language = obj.optString("language", "SYSTEM").takeIf { it in setOf("SYSTEM", "RU", "EN") } ?: "SYSTEM"
-        val accent = obj.optString("accent", "TEAL").takeIf { it.matches(Regex("[A-Z_]{2,16}")) } ?: "TEAL"
+        val accent = obj.optString("accent", "GRAY").takeIf { it.matches(Regex("[A-Z_]{2,16}")) } ?: "GRAY"
         return AppSettingsSnapshot(
             theme = theme,
             accent = accent,
