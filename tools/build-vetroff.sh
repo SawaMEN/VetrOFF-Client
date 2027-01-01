@@ -11,7 +11,10 @@ arch="${2:-arm64}"
 source_dir="$stage/VetroffProxy"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
 revision="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["VetroffProxy"]["commit"])' "$root/cores.lock.json")"
-git clone --quiet --depth=1 --branch v0.1.7 https://github.com/SawaMEN/VetroffProxy.git "$source_dir"
+[[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+git init -q "$source_dir"
+git -C "$source_dir" fetch --quiet --depth=1 https://github.com/SawaMEN/VetroffProxy.git "$revision"
+git -C "$source_dir" checkout --quiet --detach FETCH_HEAD
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision"
 
 # Adapt only the build driver. Keep the upstream checkout clean and its

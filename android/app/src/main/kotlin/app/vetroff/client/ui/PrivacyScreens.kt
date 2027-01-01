@@ -181,11 +181,13 @@ internal fun PrivacyOverviewScreen(
             Spacer(Modifier.height(16.dp))
             Card(Modifier.fillMaxWidth()) {
                 NativeSwitchRow(if (ru) "Только TCP" else "TCP only",
-                    if (ru) "Отключить UDP в VetroffProxy" else "Disable UDP in VetroffProxy",
+                    if (ru) "Отключить UDP внутри туннеля VetroffProxy" else "Disable UDP inside the VetroffProxy tunnel",
                     R.drawable.privacy_security_filled, settings.vetroffTcpOnly, changeRules) {
                     actions.saveTunnelSettings(settings.copy(vetroffTcpOnly = it))
                 }
             }
+            Spacer(Modifier.height(12.dp))
+            VetroffCongestionSettings(state, actions, ru)
             Text(if (ru) "Дополнительные настройки" else "Advanced settings",
                 Modifier.padding(start = 4.dp, top = 14.dp, bottom = 12.dp), style = MaterialTheme.typography.titleMedium)
             AccordionCard(

@@ -1,5 +1,6 @@
 package app.vetroff.client
 
+import app.vetroff.client.core.VetroffCongestion
 import android.content.Context
 import app.vetroff.client.core.AutoBalance
 import app.vetroff.client.core.DnsAddress
@@ -16,6 +17,8 @@ internal data class TunnelSettings(
     val ipv6: Boolean = true,
     val vetroffTcpOnly: Boolean = false,
     val autoBalance: Boolean = true,
+    val vetroffQuicCongestion: String = "auto",
+    val vetroffTcpCongestion: String = "auto",
 ) {
     companion object {
         val MTU_RANGE = 1280..1500
@@ -44,6 +47,8 @@ internal class TunnelSettingsStore(context: Context) {
             preferences.getBoolean("ipv6", true),
             preferences.getBoolean("vetroffTcpOnly", false),
             preferences.getBoolean("autoBalance", default.autoBalance),
+            VetroffCongestion.quic(preferences.getString("vetroffQuicCongestion", null)),
+            VetroffCongestion.tcp(preferences.getString("vetroffTcpCongestion", null)),
         )
     }
 
@@ -151,6 +156,8 @@ internal class TunnelSettingsStore(context: Context) {
             .putBoolean("autoRecover", settings.autoRecover)
             .putBoolean("ipv6", settings.ipv6)
             .putBoolean("vetroffTcpOnly", settings.vetroffTcpOnly)
+            .putString("vetroffQuicCongestion", settings.vetroffQuicCongestion)
+            .putString("vetroffTcpCongestion", settings.vetroffTcpCongestion)
             .putBoolean("autoBalance", settings.autoBalance)
             .apply()
     }

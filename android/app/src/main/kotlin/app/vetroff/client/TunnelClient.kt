@@ -167,6 +167,8 @@ internal object TunnelClient {
             .putExtra("dns6", dns6)
             .putExtra("autoRecover", tunnel.autoRecover)
             .putExtra("vetroffTcpOnly", tunnel.vetroffTcpOnly)
+            .putExtra("vetroffQuicCongestion", tunnel.vetroffQuicCongestion)
+            .putExtra("vetroffTcpCongestion", tunnel.vetroffTcpCongestion)
             .putExtra("dnsFilterRules", store.effectiveDnsFilterRules())
             .putStringArrayListExtra("excludedRoutes", ArrayList(store.excludedRoutes().map { it.toString() }))
             .putExtra("ipv6", tunnel.ipv6 || effectiveProtocol == Protocol.VETROFF)

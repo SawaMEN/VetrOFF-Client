@@ -1,5 +1,6 @@
 package app.vetroff.client
 
+import app.vetroff.client.core.VetroffCongestion
 import app.vetroff.client.core.AuditOptions
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -264,6 +265,16 @@ class TunnelService : VpnService() {
             }
             val startedAt = SystemClock.elapsedRealtime()
             val settings = request.settings
+            val congestion = if (profile.protocol == Protocol.VETROFF &&
+                (settings.vetroffTcpCongestion != "auto" || settings.vetroffQuicCongestion != "auto")) {
+                val fields = app.vetroff.client.core.ProfileForm.parseVetroff(profile.link)
+                val choices = VetroffCongestion.choices(Androidsdk.congestionProfilesJSON("en"), fields?.tlsBackend == "go")
+                VetroffCongestion.resolve(fields, settings.vetroffTcpCongestion, settings.vetroffQuicCongestion, choices)
+            } else VetroffCongestion.Selection()
+            if (congestion.unavailable) {
+                TunnelLog.add("VetroffProxy · недоступный алгоритм заменён на «Авто» для этого подключения",
+                    TunnelLog.Level.WARN, TunnelLog.Source.VPN)
+            }
             val plan = app.vetroff.client.core.TunnelRoutePlan.create(
                 effectiveProtocol, settings.ipv6,
                 settings.dns4, settings.dns6, request.excludedRoutes,
@@ -314,13 +325,14 @@ class TunnelService : VpnService() {
             old?.close()
             if (closing) return
             if (profile.protocol == Protocol.VETROFF) {
-                session = Androidtun.startProtected(
+                session = Androidtun.startProtectedWithCongestion(
                     profile.link,
                     descriptor.fd,
                     settings.mtu,
                     settings.dns4,
                     settings.dns6,
                     settings.vetroffTcpOnly,
+                    congestion.tcp, congestion.quic,
                     com.vetroff.androidtun.SocketProtector { fd -> protect(fd) },
                 )
                 if (request.lanConfig.enabled) {
@@ -346,6 +358,8 @@ class TunnelService : VpnService() {
                     appliedParameters = buildString {
                         append("MTU ${settings.mtu} · ")
                         append(if (ipv6) "IPv4/IPv6" else "IPv4")
+                        if (congestion.tcp != "auto") append(" · TCP " + congestion.tcp)
+                        if (congestion.quic != "auto") append(" · QUIC " + congestion.quic)
                         if (profile.protocol == Protocol.VETROFF && settings.vetroffTcpOnly) append(" · TCP-only")
                         append("\nDNS: ").append(dns.joinToString(", "))
                         append("\nDNS-фильтр: ").append(when {

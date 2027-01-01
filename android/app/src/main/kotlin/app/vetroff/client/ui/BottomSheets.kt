@@ -1024,7 +1024,7 @@ internal fun ProfileEditorDialog(
                     )
                     OutlinedTextField(vtUser, { vtUser = it }, Modifier.fillMaxWidth(), label = { Text("Username") }, singleLine = true)
                     OutlinedTextField(vtPass, { vtPass = it }, Modifier.fillMaxWidth(), label = { Text("Password") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
-                    Text(if (ru) "Транспорт (VetroffProxy v0.1.7)" else "Transport (VetroffProxy v0.1.7)", style = MaterialTheme.typography.labelMedium)
+                    Text(if (ru) "Транспорт (VetroffProxy)" else "Transport (VetroffProxy)", style = MaterialTheme.typography.labelMedium)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         for (t in ProtocolOptions.VETROFF_TRANSPORTS) {
                             FilterChip(selected = vtTransport == t, onClick = { vtTransport = t }, label = { Text(t) })
@@ -1053,7 +1053,7 @@ internal fun ProfileEditorDialog(
                         if (vtBond) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(checked = vtBondUdp, onCheckedChange = { vtBondUdp = it })
-                                Text("Bond UDP (v0.1.7)", style = MaterialTheme.typography.bodyMedium)
+                                Text("Bond UDP", style = MaterialTheme.typography.bodyMedium)
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(checked = vtDiscover, onCheckedChange = { vtDiscover = it })

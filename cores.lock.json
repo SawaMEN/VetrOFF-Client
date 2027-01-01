@@ -1,9 +1,9 @@
 {
   "VetroffProxy": {
     "repository": "SawaMEN/VetroffProxy",
-    "tag": "v0.1.7",
-    "release": "https://github.com/SawaMEN/VetroffProxy/releases/tag/v0.1.7",
-    "commit": "37d34a5ef393eca7919fbe574cd317268c555efc"
+    "tag": "dev-f78ba2e",
+    "release": "https://github.com/SawaMEN/VetroffProxy/commit/f78ba2e1e3930d366f6fcb54ba938ee0b07b52dc",
+    "commit": "f78ba2e1e3930d366f6fcb54ba938ee0b07b52dc"
   },
   "NaiveProxy": {
     "repository": "klzgrad/naiveproxy",

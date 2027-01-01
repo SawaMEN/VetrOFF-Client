@@ -1,5 +1,6 @@
 package app.vetroff.client
 
+import app.vetroff.client.core.VetroffCongestion
 import app.vetroff.client.core.AuditOptions
 import android.content.Intent
 import app.vetroff.client.core.ChainConfig
@@ -151,6 +152,8 @@ internal data class TunnelRequest(
                     autoBalance = intent.getBooleanExtra("autoBalance", false),
                     ipv6 = intent.getBooleanExtra("ipv6", true) || protocol == Protocol.VETROFF,
                     vetroffTcpOnly = intent.getBooleanExtra("vetroffTcpOnly", false),
+                    vetroffQuicCongestion = VetroffCongestion.quic(intent.getStringExtra("vetroffQuicCongestion")),
+                    vetroffTcpCongestion = VetroffCongestion.tcp(intent.getStringExtra("vetroffTcpCongestion")),
                 ),
                 include = intent.getBooleanExtra("include", false),
                 apps = intent.getStringArrayListExtra("apps").orEmpty().distinct(),

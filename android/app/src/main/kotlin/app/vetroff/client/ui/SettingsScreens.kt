@@ -499,8 +499,8 @@ internal fun TunnelSettingsScreen(
 
                     NativeSwitchRow(
                         title = if (ru) "VetroffProxy: только TCP" else "VetroffProxy: TCP-only",
-                        summary = if (ru) "Отключить UDP-транспорт в VetroffProxy при блокировке UDP"
-                        else "Disable UDP transport in VetroffProxy when UDP is blocked",
+                        summary = if (ru) "Отключить UDP внутри туннеля. HTTP/3 по-прежнему использует UDP."
+                        else "Disable UDP inside the tunnel. HTTP/3 still uses UDP.",
                         icon = R.drawable.settings_layers,
                         checked = settings.vetroffTcpOnly,
                         enabled = !state.busy,
@@ -508,6 +508,7 @@ internal fun TunnelSettingsScreen(
                 }
             }
 
+            VetroffCongestionSettings(state, actions, ru)
             PrivacyPending(state, actions, ru)
         }
     }

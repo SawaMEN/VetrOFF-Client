@@ -1222,6 +1222,8 @@ class MainActivity : ComponentActivity() {
             autoRecover = t.autoRecover,
             autoBalance = t.autoBalance,
             vetroffTcpOnly = t.vetroffTcpOnly,
+            vetroffQuicCongestion = t.vetroffQuicCongestion,
+            vetroffTcpCongestion = t.vetroffTcpCongestion,
             excludedRoutes = tunnelStore.excludedRoutes().map { it.toString() },
             blockAds = f.blockAds,
             blockTelemetry = f.blockTelemetry,
@@ -1236,7 +1238,8 @@ class MainActivity : ComponentActivity() {
 
     private fun applyImportedSettings(decoded: AppSettingsSnapshot) {
         tunnelStore.clearPrivacyBackup()
-        tunnelStore.save(TunnelSettings(decoded.mtu, decoded.dns4, decoded.dns6, decoded.autoRecover, decoded.ipv6, decoded.vetroffTcpOnly, decoded.autoBalance))
+        tunnelStore.save(TunnelSettings(decoded.mtu, decoded.dns4, decoded.dns6, decoded.autoRecover, decoded.ipv6, decoded.vetroffTcpOnly, decoded.autoBalance,
+            vetroffQuicCongestion = decoded.vetroffQuicCongestion, vetroffTcpCongestion = decoded.vetroffTcpCongestion))
         tunnelStore.saveExcludedRoutes(RouteExclusions.parse(decoded.excludedRoutes.joinToString("\n")))
         tunnelStore.saveTrafficFilters(TrafficFilterState(decoded.blockAds, decoded.blockTelemetry, decoded.blockMalware, decoded.dnsCustomRules))
         tunnelStore.saveLanProxy(LanProxyConfig(decoded.lanEnabled, decoded.lanPort, decoded.lanUser, decoded.lanPassword))

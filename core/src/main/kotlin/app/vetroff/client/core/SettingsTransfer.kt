@@ -22,6 +22,8 @@ data class AppSettingsSnapshot(
     val autoRecover: Boolean = false,
     val autoBalance: Boolean = false,
     val vetroffTcpOnly: Boolean = false,
+    val vetroffQuicCongestion: String = "auto",
+    val vetroffTcpCongestion: String = "auto",
     val excludedRoutes: List<String> = emptyList(),
     val blockAds: Boolean = false,
     val blockTelemetry: Boolean = false,
@@ -56,6 +58,8 @@ object SettingsTransfer {
             .put("autoRecover", snapshot.autoRecover)
             .put("autoBalance", snapshot.autoBalance)
             .put("vetroffTcpOnly", snapshot.vetroffTcpOnly)
+            .put("vetroffQuicCongestion", snapshot.vetroffQuicCongestion)
+            .put("vetroffTcpCongestion", snapshot.vetroffTcpCongestion)
             .put("excludedRoutes", snapshot.excludedRoutes.joinToString("\n"))
             .put("blockAds", snapshot.blockAds)
             .put("blockTelemetry", snapshot.blockTelemetry)
@@ -116,6 +120,8 @@ object SettingsTransfer {
             autoRecover = obj.optBoolean("autoRecover", false),
             autoBalance = obj.optBoolean("autoBalance", false),
             vetroffTcpOnly = obj.optBoolean("vetroffTcpOnly", false),
+            vetroffQuicCongestion = VetroffCongestion.quic(obj.optString("vetroffQuicCongestion")),
+            vetroffTcpCongestion = VetroffCongestion.tcp(obj.optString("vetroffTcpCongestion")),
             excludedRoutes = routes,
             blockAds = obj.optBoolean("blockAds", false),
             blockTelemetry = obj.optBoolean("blockTelemetry", false),
