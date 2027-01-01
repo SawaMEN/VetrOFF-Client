@@ -72,9 +72,9 @@ internal fun VetroffCongestionSettings(state: VetroffUiState, actions: VetroffAc
         }
     }
     if (!enabled || sheet.isEmpty()) return
-    val items = catalog.orEmpty().filter { it.transport == sheet }
+    val profiles = catalog.orEmpty().filter { it.transport == sheet }
     val selected = current(sheet).substringBefore(':')
-    val pending = items.firstOrNull { it.id == rateProfile && it.available }
+    val pending = profiles.firstOrNull { it.id == rateProfile && it.available }
     if (pending != null) {
         var input by rememberSaveable(rateProfile) { mutableStateOf(current(sheet).substringAfter(':', "")) }
         val raw = pending.id + ":" + input
@@ -101,7 +101,7 @@ internal fun VetroffCongestionSettings(state: VetroffUiState, actions: VetroffAc
         Text(if (ru) "Управление перегрузкой " + protocol else protocol + " congestion control",
             Modifier.padding(start = 22.dp, end = 22.dp, bottom = 16.dp), style = MaterialTheme.typography.titleLarge)
         LazyColumn(Modifier.fillMaxWidth().selectableGroup(), contentPadding = PaddingValues(12.dp, 0.dp, 12.dp, 18.dp)) {
-            items(items, key = { it.id }) { choice ->
+            items(profiles, key = { it.id }) { choice ->
                 val checked = choice.id == selected
                 val highlighted = checked && choice.available
                 Surface(shape = RoundedCornerShape(24.dp),
@@ -111,7 +111,8 @@ internal fun VetroffCongestionSettings(state: VetroffUiState, actions: VetroffAc
                         if (choice.requiresRate) rateProfile = choice.id else save(sheet, choice.id)
                     }.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Icon(painterResource(R.drawable.native_wifi_signal), null, Modifier.size(22.dp))
+                        val icon = if (sheet == "tcp") R.drawable.native_inbound_tun else R.drawable.native_wifi_signal
+                        Icon(painterResource(icon), null, Modifier.size(22.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(choice.title, style = MaterialTheme.typography.titleMedium)
                             Text(choice.description, style = MaterialTheme.typography.bodyMedium)

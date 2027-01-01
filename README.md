@@ -10,7 +10,7 @@
 
 | Протокол | Официальный релиз | Импорт и сборка Android |
 | --- | --- | --- |
-| VetroffProxy | [dev-f78ba2e](https://github.com/SawaMEN/VetroffProxy/commit/f78ba2e1e3930d366f6fcb54ba938ee0b07b52dc) | `vetroff://` (канонический base64url JSON). Единая сборка SDK и TUN с NSS 3.135 и Neqo (`StartProtectedWithCongestion` с `VpnService.protect`, Firefox 158/162 `browser_profile`, VAT H3↔H2, Bond / Bond UDP, Discover, H3→H2 fallback, Padding / Adaptive Padding / Fragmentation / Traffic Shaping, REALITY, XHTTP, структурированный редактор, статистика трафика и режим TCP-only) |
+| VetroffProxy | [dev-8d269a9](https://github.com/SawaMEN/VetroffProxy/commit/8d269a986f44904c053006b666d0ac6c10b38795) | `vetroff://` (канонический base64url JSON). Единая сборка SDK и TUN с NSS 3.135 и Neqo (`StartProtectedWithCongestion` с `VpnService.protect`, Firefox 158/162 `browser_profile`, VAT H3↔H2, Bond / Bond UDP, Discover, H3→H2 fallback, Padding / Adaptive Padding / Fragmentation / Traffic Shaping, REALITY, XHTTP, структурированный редактор, статистика трафика и режим TCP-only) |
 | NaiveProxy | [v154.0.8037.49-5](https://github.com/klzgrad/naiveproxy/releases/tag/v154.0.8037.49-5) | `naive+https://` и `naive+quic://` и `naive://`. Исполняемый файл из официального ARM64-плагина (`insecure-concurrency` 1–4, `no-post-quantum`, `extra-headers`, `host-resolver-rules`, `tunnel-timeout`, `idle-timeout`). TUN передаёт TCP, DNS обслуживает мост через отображение имён в IP |
 | Sudoku | [v0.5.2-2](https://github.com/SUDOKU-ASCII/sudoku/releases/tag/v0.5.2-2) | `sudoku://`. Ядро собрано из исходников официального релиза (HTTPMask `ws`/`auto`/`stream`/`poll` + TLS/Mux/Path, AEAD, ASCII, packed downlink, `customTable`/`customTables`, структурированный редактор и выходное звено цепочки) |
 | Hysteria2 | [2.14.1](https://github.com/apernet/hysteria/releases/tag/app/v2.14.1) | `hysteria2://` и `hy2://`. Официальный Android ARM64-бинарник (SNI, `pinSHA256`, `ech`, `obfs` Salamander/Gecko, `mport` port-hopping, лимиты полосы и `disableLossCompensation`, `congestion` BBR/Reno + `bbrProfile`, `fastOpen`, `lazy`, `hopInterval`, `disablePathMTUDiscovery`, `disableChromeParrot`) |
@@ -24,7 +24,7 @@
 
 - **Оформление**: темы (Системная, Светлая, Тёмная, Чёрная AMOLED), 9 акцентных цветов (`NativeAppTheme`), двойной радиальный градиент фона (`NativeBackground`), тональные карточки с контуром и бликом (`NativeSurface`), бейджи иконок (`NativeIconBadge`), плавная навигация (`NativePageTransition`) и плавающая нижняя панель (`NavigationBar`).
 - **Главный экран**: карточка активного профиля с индикатором трафика подписки, крупная круглая кнопка подключения с анимированным кольцом трафика (`ConnectionMotionLayer`), быстрый пинг, карточка активного сервера с флагом региона и тегом протокола, счётчики скорости/трафика с таймером сеанса и модальные нижние панели (Добавление профиля, Профили, Серверы, Быстрые настройки).
-- **Все пять официальных протоколов без sing-box и Xray**: VetroffProxy (`dev-f78ba2e`), NaiveProxy (`v154.0.8037.49-5`), Sudoku (`v0.5.2-2`), Hysteria2 (`app/v2.14.1`) и Mieru (`v3.41.0`) + мост `hev-socks5-tunnel` (`2.21.0`).
+- **Все пять официальных протоколов без sing-box и Xray**: VetroffProxy (`dev-8d269a9`), NaiveProxy (`v154.0.8037.49-5`), Sudoku (`v0.5.2-2`), Hysteria2 (`app/v2.14.1`) и Mieru (`v3.41.0`) + мост `hev-socks5-tunnel` (`2.21.0`).
 
 ## Подключение
 
@@ -109,7 +109,7 @@ Android-сборка создаёт `build/VetrOFF-Android-arm64-debug.apk` с �
 - **Раздача VPN по Wi-Fi / LAN**: встроенный смешанный SOCKS5 + HTTP/HTTPS CONNECT сервер с аутентификацией, автоопределением IP раздатчика, QR-кодом и пошаговой инструкцией для Android, Windows, Linux, macOS и iOS/iPadOS.
 - **Двухзвенные цепочки прокси**: вход через Hysteria2, NaiveProxy, Sudoku или Mieru → локальный TCP-мост → выход через Sudoku или Mieru (TCP) с обратной последовательной остановкой.
 - **Приватность и фильтры**: региональные пресеты приложений из `region_routing.json` (работают нативно через Android VpnService для всех 5 протоколов), выбор системных пакетов, пресеты блокировки рекламы/трекеров/телеметрии/вредоносных доменов в UDP DNS-фильтре, режим TCP-only для VetroffProxy.
-- **Журнал, диагностика и обновления**: 300 записей с 4 уровнями, 6 источниками и перехватом санитизированного вывода нативных ядер, экспорт `.txt`, снимок состояния и счётчики трафика VetroffProxy AAR dev-f78ba2e, выбор канала релизов (Стабильные / Предварительные), список встроенных ядер, просмотр лицензий и экспорт/импорт/сброс настроек.
+- **Журнал, диагностика и обновления**: 300 записей с 4 уровнями, 6 источниками и перехватом санитизированного вывода нативных ядер, экспорт `.txt`, снимок состояния и счётчики трафика VetroffProxy AAR dev-8d269a9, выбор канала релизов (Стабильные / Предварительные), список встроенных ядер, просмотр лицензий и экспорт/импорт/сброс настроек.
 
 ## Запуск, остановка и настройки сети
 
