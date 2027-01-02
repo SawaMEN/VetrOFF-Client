@@ -381,7 +381,11 @@ internal fun ProfileDetailsScreen(
                 val info = remember(profile.link) { ProfileForm.inspectVetroff(profile.link) }
                 NativeSurface(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("VetroffProxy dev-523ea86", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            listOfNotNull("VetroffProxy", state.vetroffCoreVersion).joinToString(" "),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                         Text(
                             buildString {
                                 append(if (ru) "Транспорт: " else "Transport: ")

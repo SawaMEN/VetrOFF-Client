@@ -216,7 +216,7 @@ internal fun VetroffStatusCard(state: VetroffUiState, ru: Boolean) {
     if (state.status != ConnectionStatus.READY || state.vetroffStatusJson == null &&
         state.activeOrSelectedProfile?.protocol != app.vetroff.client.core.Protocol.VETROFF) return
     val stats = remember(state.vetroffStatusJson) { VetroffStatus.parse(state.vetroffStatusJson) }
-    val version = state.bundledCores.firstOrNull { it.first == "VetroffProxy" }?.second?.substringBefore(" · ")
+    val version = state.vetroffCoreVersion
     Section(listOfNotNull(if (ru) "Ядро VetroffProxy" else "VetroffProxy core", version).joinToString(" ")) {
         if (stats == null) {
             Note(if (ru) "Статистика ядра пока недоступна" else "Core statistics aren't available yet")

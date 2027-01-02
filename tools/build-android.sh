@@ -85,9 +85,12 @@ cp "$built_apk" "$stage/$apk"
 "$build_tools/apksigner" verify --print-certs "$stage/$apk"
 "$build_tools/zipalign" -c -P 16 4 "$stage/$apk"
 # Confirm Gradle packaged the complete native dependency set.
-python3 - "$native/vetroff-mozilla-arm64.aar" "$stage/$apk" <<'PY'
+python3 - "$native/vetroff-mozilla-arm64.aar" "$stage/$apk" "$root/cores.lock.json" <<'PY'
+from pathlib import Path
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as aar, zipfile.ZipFile(sys.argv[2]) as apk:
+    if apk.read("assets/cores.lock.json") != Path(sys.argv[3]).read_bytes():
+        raise SystemExit("Packaged core versions differ from cores.lock.json")
     expected = {p.replace("jni/", "lib/", 1) for p in aar.namelist() if p.endswith(".so")}
     missing = expected.difference(apk.namelist())
     if missing or "lib/arm64-v8a/libgojni.so" not in expected:

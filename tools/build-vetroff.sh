@@ -10,10 +10,24 @@ export GIT_CEILING_DIRECTORIES="$stage${GIT_CEILING_DIRECTORIES:+:$GIT_CEILING_D
 arch="${2:-arm64}"
 source_dir="$stage/VetroffProxy"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
-revision="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["VetroffProxy"]["commit"])' "$root/cores.lock.json")"
+read -r revision tag < <(python3 - "$root/cores.lock.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    core = json.load(f)["VetroffProxy"]
+print(core["commit"], core["tag"])
+PY
+)
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+if [[ "$tag" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+    ref="refs/tags/$tag"
+elif [[ "$tag" =~ ^dev-([0-9a-f]{7,40})$ && "$revision" == "${BASH_REMATCH[1]}"* ]]; then
+    ref="$revision"
+else
+    echo "VetroffProxy lock has an invalid tag or dev revision" >&2
+    exit 1
+fi
 git init -q "$source_dir"
-git -C "$source_dir" fetch --quiet --depth=1 https://github.com/SawaMEN/VetroffProxy.git "$revision"
+git -C "$source_dir" fetch --quiet --depth=1 https://github.com/SawaMEN/VetroffProxy.git "$ref"
 git -C "$source_dir" checkout --quiet --detach FETCH_HEAD
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision"
 

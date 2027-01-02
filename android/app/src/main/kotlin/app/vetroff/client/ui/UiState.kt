@@ -145,6 +145,8 @@ internal data class VetroffUiState(
     val shareTarget: ShareTarget? = null,
     val pendingReconnect: ConnectionChoice? = null,
 ) {
+    val vetroffCoreVersion: String?
+        get() = bundledCores.firstOrNull { it.first == "VetroffProxy" }?.second?.substringBefore(" · ")
     val busy: Boolean get() = launching || status.isBusy || pendingServerSwitch != null
     val canConfigure: Boolean get() = !busy && !status.isActive
     val editable: Boolean get() = canConfigure && !readingDocument
