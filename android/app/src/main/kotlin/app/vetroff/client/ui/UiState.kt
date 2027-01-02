@@ -98,6 +98,7 @@ internal data class VetroffUiState(
     val lockdown: Boolean = false,
     val appliedParameters: String? = null,
     val vetroffStatusJson: String? = null,
+    val udpOversize: Pair<Long, Long>? = null,
     val lanActive: Boolean = false,
     val chainSummary: String? = null,
     val refreshingSubscriptions: Set<String> = emptySet(),

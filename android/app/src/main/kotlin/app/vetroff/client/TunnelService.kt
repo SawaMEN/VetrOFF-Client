@@ -60,6 +60,7 @@ class TunnelService : VpnService() {
     private var tun: ParcelFileDescriptor? = null
     private var session: Session? = null
     private var socks: SocksTunnel? = null
+    private val statusRefresh = app.vetroff.client.core.StatusRefresh()
     private var previousTraffic: TrafficCounters? = null
     @Volatile private var closing = false
     private lateinit var connectivity: ConnectivityManager
@@ -97,6 +98,7 @@ class TunnelService : VpnService() {
 
     private val networkUpdate = Runnable {
         try {
+            statusRefresh.reset()
             session?.takeIf { !closing && it.running() }?.notifyNetworkChange()
         } catch (_: Exception) {
             failTunnel("Ядро не смогло обработать смену сети", true)
@@ -107,12 +109,12 @@ class TunnelService : VpnService() {
 
     private val networks = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            underlyingNetworks.add(network)
-            networkChanged()
+            if (underlyingNetworks.add(network)) networkChanged()
         }
 
         override fun onLost(network: Network) {
-            if (underlyingNetworks.remove(network) && underlyingNetworks.isEmpty()) lostAllNetworks = true
+            if (!underlyingNetworks.remove(network)) return
+            if (underlyingNetworks.isEmpty()) lostAllNetworks = true
             networkChanged()
         }
     }
@@ -438,15 +440,20 @@ class TunnelService : VpnService() {
             failTunnel("Ядро завершило работу", true)
             return
         }
-        // VetroffProxy live status snapshot for Diagnostics.
-        session?.let { active ->
-            vetroffStatusJson = runCatching { active.statusJSON() }.getOrNull()
-        }
         // hev-socks5-tunnel: [tx packets, tx bytes, rx packets, rx bytes]; VetroffProxy AAR: aggregate JSON.
+        val snapshot = session?.let { runCatching { VetroffTraffic.snapshot(it.trafficJSON()) }.getOrNull() }
+        udpOversize = snapshot?.oversize
         val totals = runCatching {
             socks?.trafficCounters()?.takeIf { it.size >= 4 }?.let { it[3] to it[1] }
-                ?: session?.let { VetroffTraffic.totals(it.trafficJSON()) }
-        }.getOrNull()
+        }.getOrNull() ?: snapshot?.totals
+        session?.let { active ->
+            val previous = previousTraffic
+            val changed = totals == null || previous == null ||
+                previous.receivedBytes != totals.first || previous.sentBytes != totals.second
+            if (statusRefresh.due(now, changed)) {
+                vetroffStatusJson = runCatching { active.statusJSON() }.getOrNull()
+            }
+        }
         if (totals != null) {
             val current = TrafficCounters(totals.first, totals.second, SystemClock.elapsedRealtime())
             val sample = current.sample(previousTraffic)
@@ -548,6 +555,7 @@ class TunnelService : VpnService() {
         worker.execute {
             val cleaned = closeTunnel(keepInterface = retainTun)
             previousTraffic = null
+            statusRefresh.reset()
             main.post {
                 if (closing) return@post
                 main.removeCallbacks(stopDeadline)
@@ -691,6 +699,7 @@ class TunnelService : VpnService() {
             appliedParameters = null
             connectedSinceElapsed = 0L
             vetroffStatusJson = null
+            udpOversize = null
             lanActive = false
             chainSummary = null
         }
@@ -765,6 +774,7 @@ class TunnelService : VpnService() {
         @Volatile private var appliedParameters: String? = null
         @Volatile private var connectedSinceElapsed = 0L
         @Volatile private var vetroffStatusJson: String? = null
+        @Volatile private var udpOversize: Pair<Long, Long>? = null
         @Volatile private var lanActive = false
         @Volatile private var chainSummary: String? = null
         @Volatile private var systemAlwaysOn = false
@@ -833,6 +843,7 @@ class TunnelService : VpnService() {
             putString("appliedParameters", appliedParameters)
             putLong("connectedSince", connectedSinceElapsed)
             putString("vetroffStatus", vetroffStatusJson)
+            udpOversize?.let { putLongArray("vetroffOversize", longArrayOf(it.first, it.second)) }
             putBoolean("lanActive", lanActive)
             putString("chainSummary", chainSummary)
             putLong("revision", revision)

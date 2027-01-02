@@ -1085,9 +1085,28 @@ internal fun ProfileEditorDialog(
                             }
                         }
                     } else {
+                        if (vtDiscover) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = true, onCheckedChange = { vtDiscover = it })
+                                Text(if (ru) "Отключите Discover для VPN на Android" else "Turn off Discover for Android VPN",
+                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        if (vtPadding || vtAdaptivePadding) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = true, onCheckedChange = {
+                                    vtPadding = false
+                                    vtAdaptivePadding = false
+                                    vtAdaptiveFrag = false
+                                    vtTrafficShaping = false
+                                })
+                                Text(if (ru) "Отключите дополнение пакетов для VAT" else "Disable padding for VAT",
+                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = vtDiscover, onCheckedChange = { vtDiscover = it })
-                            Text("VAT Discover", style = MaterialTheme.typography.bodyMedium)
+                            Checkbox(checked = vtBondUdp, onCheckedChange = { vtBondUdp = it })
+                            Text("Bond UDP", style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                     Text("Balance", style = MaterialTheme.typography.labelMedium)
