@@ -229,6 +229,11 @@ internal fun VetroffStatusCard(state: VetroffUiState, ru: Boolean) {
         Detail(if (ru) "Состояние и транспорт" else "Status and transport",
             listOfNotNull(status, stats.transport).joinToString(" · "), error = stats.closed)
         stats.lastRoute?.let { Detail(if (ru) "Последний выбранный маршрут" else "Last selected route", it) }
+        val uploads = listOfNotNull(stats.vatH2Acks?.let { "HTTP/2 · $it" }, stats.vatH3Acks?.let { "HTTP/3 · $it" })
+        if (uploads.isNotEmpty()) Detail(if (ru) "Подтверждения блоков отправки" else "Upload acknowledgements", uploads.joinToString("   "))
+        stats.vatH3Recoveries?.takeIf { it > 0 }?.let {
+            Detail(if (ru) "Успешные возвраты на HTTP/3" else "Successful HTTP/3 recoveries", it.toString())
+        }
         stats.security?.let { Detail(if (ru) "Защита" else "Security", it) }
         stats.browser?.let { Detail(if (ru) "Профиль браузера" else "Browser profile", it) }
         val counts = listOfNotNull(stats.tcp?.let { "TCP $it" }, stats.udp?.let { "UDP $it" },

@@ -10,7 +10,7 @@
 
 | Протокол | Официальный релиз | Импорт и сборка Android |
 | --- | --- | --- |
-| VetroffProxy | [v0.1.8](https://github.com/SawaMEN/VetroffProxy/releases/tag/v0.1.8) | `vetroff://` (канонический base64url JSON). Единая сборка SDK и TUN с NSS 3.135 и Neqo (`StartProtectedWithCongestion` с `VpnService.protect`, Firefox 158/162 `browser_profile`, VAT H3↔H2, Bond / Bond UDP, Discover, H3→H2 fallback, Padding / Adaptive Padding / Fragmentation / Traffic Shaping, REALITY, XHTTP, структурированный редактор, статистика трафика и режим TCP-only) |
+| VetroffProxy | [dev-eb4206a](https://github.com/SawaMEN/VetroffProxy/commit/eb4206ac29c6ec1969cef21134701eeec0f19034) | `vetroff://` (канонический base64url JSON). Единая сборка SDK и TUN с NSS 3.135 и Neqo (`StartProtectedWithCongestion` с `VpnService.protect`, Firefox 158/162 `browser_profile`, VAT H3↔H2, Bond / Bond UDP, Discover, H3→H2 fallback, Padding / Adaptive Padding / Fragmentation / Traffic Shaping, REALITY, XHTTP, структурированный редактор, статистика трафика и режим TCP-only) |
 | NaiveProxy | [v154.0.8037.49-5](https://github.com/klzgrad/naiveproxy/releases/tag/v154.0.8037.49-5) | `naive+https://` и `naive+quic://` и `naive://`. Исполняемый файл из официального ARM64-плагина (`insecure-concurrency` 1–4, `no-post-quantum`, `extra-headers`, `host-resolver-rules`, `tunnel-timeout`, `idle-timeout`). TUN передаёт TCP, DNS обслуживает мост через отображение имён в IP |
 | Sudoku | [v0.5.2-2](https://github.com/SUDOKU-ASCII/sudoku/releases/tag/v0.5.2-2) | `sudoku://`. Ядро собрано из исходников официального релиза (HTTPMask `ws`/`auto`/`stream`/`poll` + TLS/Mux/Path, AEAD, ASCII, packed downlink, `customTable`/`customTables`, структурированный редактор и выходное звено цепочки) |
 | Hysteria2 | [2.14.1](https://github.com/apernet/hysteria/releases/tag/app/v2.14.1) | `hysteria2://` и `hy2://`. Официальный Android ARM64-бинарник (SNI, `pinSHA256`, `ech`, `obfs` Salamander/Gecko, `mport` port-hopping, лимиты полосы и `disableLossCompensation`, `congestion` BBR/Reno + `bbrProfile`, `fastOpen`, `lazy`, `hopInterval`, `disablePathMTUDiscovery`, `disableChromeParrot`) |
@@ -24,7 +24,7 @@
 
 - **Оформление**: темы (Системная, Светлая, Тёмная, Чёрная AMOLED), 9 акцентных цветов (`NativeAppTheme`), двойной радиальный градиент фона (`NativeBackground`), тональные карточки с контуром и бликом (`NativeSurface`), бейджи иконок (`NativeIconBadge`), плавная навигация (`NativePageTransition`) и плавающая нижняя панель (`NavigationBar`).
 - **Главный экран**: карточка активного профиля с индикатором трафика подписки, крупная круглая кнопка подключения с анимированным кольцом трафика (`ConnectionMotionLayer`), быстрый пинг, карточка активного сервера с флагом региона и тегом протокола, счётчики скорости/трафика с таймером сеанса и модальные нижние панели (Добавление профиля, Профили, Серверы, Быстрые настройки).
-- **Все пять официальных протоколов без sing-box и Xray**: VetroffProxy (`v0.1.8`), NaiveProxy (`v154.0.8037.49-5`), Sudoku (`v0.5.2-2`), Hysteria2 (`app/v2.14.1`) и Mieru (`v3.41.0`) + мост `hev-socks5-tunnel` (`2.21.0`).
+- **Все пять официальных протоколов без sing-box и Xray**: VetroffProxy (`dev-eb4206a`), NaiveProxy (`v154.0.8037.49-5`), Sudoku (`v0.5.2-2`), Hysteria2 (`app/v2.14.1`) и Mieru (`v3.41.0`) + мост `hev-socks5-tunnel` (`2.21.0`).
 
 ## Подключение
 
@@ -109,7 +109,7 @@ Android-сборка создаёт `build/VetrOFF-Android-arm64-debug.apk` с �
 - **Раздача VPN по Wi-Fi / LAN**: встроенный смешанный SOCKS5 + HTTP/HTTPS CONNECT сервер с аутентификацией, автоопределением IP раздатчика, QR-кодом и пошаговой инструкцией для Android, Windows, Linux, macOS и iOS/iPadOS.
 - **Двухзвенные цепочки прокси**: вход через Hysteria2, NaiveProxy, Sudoku или Mieru → локальный TCP-мост → выход через Sudoku или Mieru (TCP) с обратной последовательной остановкой.
 - **Приватность и фильтры**: региональные пресеты приложений из `region_routing.json` (работают нативно через Android VpnService для всех 5 протоколов), выбор системных пакетов, пресеты блокировки рекламы/трекеров/телеметрии/вредоносных доменов в UDP DNS-фильтре, режим TCP-only для VetroffProxy.
-- **Журнал, диагностика и обновления**: 300 записей с 4 уровнями, 6 источниками и перехватом санитизированного вывода нативных ядер, экспорт `.txt`, снимок состояния и счётчики трафика VetroffProxy AAR v0.1.8, выбор канала релизов (Стабильные / Предварительные), список встроенных ядер, просмотр лицензий и экспорт/импорт/сброс настроек.
+- **Журнал, диагностика и обновления**: 300 записей с 4 уровнями, 6 источниками и перехватом санитизированного вывода нативных ядер, экспорт `.txt`, снимок состояния и счётчики трафика VetroffProxy AAR dev-eb4206a, выбор канала релизов (Стабильные / Предварительные), список встроенных ядер, просмотр лицензий и экспорт/импорт/сброс настроек.
 
 ## Запуск, остановка и настройки сети
 
@@ -194,6 +194,12 @@ DomainPolicy — **только тестируемая модель, не дей
 ## Экспериментальный UDP DNS-фильтр (0.7.31)
 
 В «Скрытие VPN → DNS → Свои домены» укажите один домен или *.поддомен на строку. Пустой список отключает экспериментальный мост и сохраняет старый путь пакетов. Для Sudoku/Hysteria2/Mieru HEV получает IP-пакеты через AF_UNIX SOCK_DGRAM пару; обычный UDP DNS к настроенным резолверам перехватывается, BLOCK возвращает REFUSED, остальные запросы идут через SOCKS DNS/TCP. Неуспешный запрос возвращает SERVFAIL; слишком длинный ответ — TC. Остальные пакеты проходят в HEV без изменений. IPv4 и IPv6 ответы имеют рассчитанные контрольные суммы. Очереди и число потоков ограничены; при перегрузке возможна потеря пакетов. Не поддерживается для NaiveProxy/VetroffProxy. TCP DNS, фрагменты, расширения IPv6, DoH/DoT, прямые IP и альтернативные резолверы не блокируются. Это не полноценный фильтр сайтов и не доменный split tunneling. Кэш наблюдений не используется для выбора DIRECT. До проверки на физическом ARM64 Android не рекомендуется включать эксперимент для постоянного VPN. Требуется измерение производительности и проверка native FD, DNS и восстановления.
+
+## VAT в VetroffProxy
+
+Для VPN на Android выберите статический адрес. При создании профиля на сервере используйте `--transport vat --vat-static`. Не включайте Discover, поскольку Android защищает сокеты явно заданных узлов. Для UDP обновите хаб, включите на нём `--enable-udp`, выберите Bond UDP в профиле и проверьте, что локальная настройка «Только TCP» выключена.
+
+В разделе «Подключение» можно увидеть подтверждения отправки отдельно для HTTP/2 и HTTP/3 и число успешных возвратов на HTTP/3. При простое подробная статистика обновляется раз в пять секунд. Служба продолжает ежесекундно проверять состояние туннеля.
 
 ## Управление перегрузкой VetroffProxy
 

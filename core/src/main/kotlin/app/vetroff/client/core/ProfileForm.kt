@@ -154,7 +154,11 @@ object ProfileForm {
         require(fields.username.isNotBlank() && fields.password.isNotBlank()) { "Credentials required" }
         val transport = fields.transport.trim().takeIf { it in ProtocolOptions.VETROFF_TRANSPORTS } ?: "h2-connect"
         val isVat = transport == "vat"
-        val hasReality = fields.realityJson.isNotBlank() && !isVat
+        val hasReality = fields.realityJson.isNotBlank()
+        require(fields.security != "reality" || hasReality) { "Missing REALITY configuration" }
+        require(!(isVat || fields.bond) || fields.protocolPolicy != "strict") { "Bond requires standard negotiation" }
+        require(!isVat || fields.h3Fallback != "none") { "VAT requires HTTP/2 recovery" }
+        require(!isVat || (!fields.padding && !fields.adaptivePadding)) { "VAT does not support padding" }
         val hasBrowser = fields.browserProfile.isNotBlank()
         val version = if (hasReality || hasBrowser) 2 else 1
         val payload = JSONObject().apply {
@@ -175,7 +179,7 @@ object ProfileForm {
             if (pipeline != "auto") put("pipeline", pipeline)
             val bond = fields.bond || isVat
             if (bond) put("bond", true)
-            if (fields.bondUdp && bond && !isVat) put("bond_udp", true)
+            if (fields.bondUdp && bond) put("bond_udp", true)
             if (fields.discover && bond && servers.size == 1) put("discover", true)
             if (fields.h3Fallback == "h2" && (transport == "h3-connect" || transport == "h3-post")) {
                 put("h3_fallback", "h2")

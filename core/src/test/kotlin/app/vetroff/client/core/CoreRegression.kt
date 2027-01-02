@@ -349,6 +349,21 @@ fun main() {
     check(Protocol.VETROFF.accepts(vetroffVatLink))
     val vetroffVatParsed = checkNotNull(ProfileForm.parseVetroff(vetroffVatLink))
     check(vetroffVatParsed.servers == listOf("https://vpn.example.com:8443") && vetroffVatParsed.transport == "vat" && vetroffVatParsed.bond && vetroffVatParsed.discover)
+    check(!vetroffVatParsed.bondUdp)
+    val udpVat = vetroffVatParsed.copy(bondUdp = true)
+    val udpLink = ProfileForm.buildVetroff(udpVat)
+    check(ProfileForm.parseVetroff(udpLink)?.bondUdp == true)
+    check("Bond UDP" in checkNotNull(ProfileForm.inspectVetroff(udpLink)).flags)
+    for (invalid in listOf(
+        udpVat.copy(protocolPolicy = "strict"),
+        udpVat.copy(h3Fallback = "none"),
+        udpVat.copy(security = "reality"),
+        udpVat.copy(adaptivePadding = true),
+    )) check(runCatching { ProfileForm.buildVetroff(invalid) }.isFailure)
+    val realityVat = udpVat.copy(discover = false, security = "reality", realityJson = """{"server_name":"private.example"}""")
+    val kept = checkNotNull(ProfileForm.parseVetroff(ProfileForm.buildVetroff(realityVat)))
+    check(kept.version == 2 && kept.security == "reality" && kept.bondUdp)
+    check(org.json.JSONObject(kept.realityJson).getString("server_name") == "private.example")
     val vetroffVatSummary = checkNotNull(ProfileForm.inspectVetroff(vetroffVatLink))
     check(vetroffVatSummary.endpoint == "vpn.example.com:8443" && vetroffVatSummary.transport == "vat" && "VAT H3↔H2" in vetroffVatSummary.flags && "Bond" in vetroffVatSummary.flags && "Discover" in vetroffVatSummary.flags)
 
