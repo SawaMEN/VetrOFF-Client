@@ -135,6 +135,11 @@ fun main() {
     check(VetroffTraffic.totals("""{"tcp4":{"tx":10,"rx":20},"tcp6":{"tx":1,"rx":2},"udp4":{"tx":3,"rx":4},""" +
         """"udp6":{"tx":0,"rx":0},"dns53":{"tx":100,"rx":100},"udp443":{"tx":5,"rx":5}}""") == (26L to 14L))
     check(VetroffTraffic.totals("{}") == null)
+    val rawUsage = """{"udp4":{"tx":20,"rx":10},"udp_oversize_drops":{"ipv4":4294967296,"ipv6":2}}"""
+    val usage = checkNotNull(VetroffTraffic.snapshot(rawUsage))
+    check(usage.totals == (10L to 20L) && usage.oversize == (4294967296L to 2L))
+    check(checkNotNull(VetroffTraffic.snapshot(rawUsage.replace("4294967296", "-1"))).oversize == null)
+    check(checkNotNull(VetroffTraffic.snapshot("""{"udp6":{"tx":1,"rx":2}}""")).oversize == null)
     check(VetroffTraffic.totals("") == null)
     check(VetroffTraffic.totals("not json") == null)
     check(VetroffTraffic.totals("""{"tcp4":{"tx":-1,"rx":2}}""") == null)

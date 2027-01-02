@@ -355,6 +355,7 @@ class MainActivity : ComponentActivity() {
             lockdown = TunnelClient.lockdown,
             appliedParameters = TunnelClient.appliedParameters,
             vetroffStatusJson = TunnelClient.vetroffStatusJson,
+            udpOversize = TunnelClient.udpOversize,
             lanActive = TunnelClient.lanActive,
             chainSummary = TunnelClient.chainSummary,
             themeMode = ThemeMode.fromIndex(display.getInt("theme", 0)),

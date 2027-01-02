@@ -46,6 +46,8 @@ internal object TunnelClient {
         private set
     var vetroffStatusJson: String? = null
         private set
+    var udpOversize: Pair<Long, Long>? = null
+        private set
     var lanActive: Boolean = false
         private set
     var chainSummary: String? = null
@@ -104,6 +106,7 @@ internal object TunnelClient {
         appliedParameters = state.getString("appliedParameters")
         connectedSinceElapsed = state.getLong("connectedSince", 0L)
         vetroffStatusJson = state.getString("vetroffStatus")
+        udpOversize = state.getLongArray("vetroffOversize")?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
         lanActive = state.getBoolean("lanActive", false)
         chainSummary = state.getString("chainSummary")
         traffic = if (state.containsKey("rx")) TrafficSample(state.getLong("rx"), state.getLong("tx"),

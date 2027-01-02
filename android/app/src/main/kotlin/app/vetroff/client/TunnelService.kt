@@ -441,10 +441,11 @@ class TunnelService : VpnService() {
             return
         }
         // hev-socks5-tunnel: [tx packets, tx bytes, rx packets, rx bytes]; VetroffProxy AAR: aggregate JSON.
+        val snapshot = session?.let { runCatching { VetroffTraffic.snapshot(it.trafficJSON()) }.getOrNull() }
+        udpOversize = snapshot?.oversize
         val totals = runCatching {
             socks?.trafficCounters()?.takeIf { it.size >= 4 }?.let { it[3] to it[1] }
-                ?: session?.let { VetroffTraffic.totals(it.trafficJSON()) }
-        }.getOrNull()
+        }.getOrNull() ?: snapshot?.totals
         session?.let { active ->
             val previous = previousTraffic
             val changed = totals == null || previous == null ||
@@ -698,6 +699,7 @@ class TunnelService : VpnService() {
             appliedParameters = null
             connectedSinceElapsed = 0L
             vetroffStatusJson = null
+            udpOversize = null
             lanActive = false
             chainSummary = null
         }
@@ -772,6 +774,7 @@ class TunnelService : VpnService() {
         @Volatile private var appliedParameters: String? = null
         @Volatile private var connectedSinceElapsed = 0L
         @Volatile private var vetroffStatusJson: String? = null
+        @Volatile private var udpOversize: Pair<Long, Long>? = null
         @Volatile private var lanActive = false
         @Volatile private var chainSummary: String? = null
         @Volatile private var systemAlwaysOn = false
@@ -840,6 +843,7 @@ class TunnelService : VpnService() {
             putString("appliedParameters", appliedParameters)
             putLong("connectedSince", connectedSinceElapsed)
             putString("vetroffStatus", vetroffStatusJson)
+            udpOversize?.let { putLongArray("vetroffOversize", longArrayOf(it.first, it.second)) }
             putBoolean("lanActive", lanActive)
             putString("chainSummary", chainSummary)
             putLong("revision", revision)

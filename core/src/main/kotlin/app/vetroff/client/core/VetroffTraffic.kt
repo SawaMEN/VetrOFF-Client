@@ -10,7 +10,12 @@ object VetroffTraffic {
     private val families = listOf("tcp4", "tcp6", "udp4", "udp6")
 
     /** Returns (received, sent) bytes, or null when the document is missing or malformed. */
-    fun totals(json: String?): Pair<Long, Long>? {
+    fun totals(json: String?): Pair<Long, Long>? = snapshot(json)?.totals
+
+    data class Snapshot(val totals: Pair<Long, Long>, val oversize: Pair<Long, Long>?)
+
+    /** Read counters once. Older cores can omit the two UDP drop counts. */
+    fun snapshot(json: String?): Snapshot? {
         if (json.isNullOrBlank() || json.length > 16384) return null
         return runCatching {
             val root = JSONObject(json)
@@ -26,7 +31,13 @@ object VetroffTraffic {
                 sent = Math.addExact(sent, tx)
                 found = true
             }
-            if (found) received to sent else null
+            if (!found) return null
+            val oversize = root.optJSONObject("udp_oversize_drops")?.let {
+                val v4 = it.optLong("ipv4", -1)
+                val v6 = it.optLong("ipv6", -1)
+                if (v4 >= 0 && v6 >= 0) v4 to v6 else null
+            }
+            Snapshot(received to sent, oversize)
         }.getOrNull()
     }
 }
